@@ -1,0 +1,41 @@
+/* ---------- Voice search mic (inside #voice-slot in .topbar-search) ---------- */
+#voice-slot { display: inline-flex; align-items: center; gap: 8px; }
+#voice-slot:empty { display: none; }
+
+.voice-mic {
+  position: relative; flex: none;
+  width: 32px; height: 32px; border-radius: 50%; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--control-bg); border: 1px solid var(--stroke);
+  color: var(--text-dim); cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+.voice-mic:hover { background: var(--control-hover); color: var(--text); border-color: var(--stroke-bright); }
+.voice-mic:focus-visible { outline: none; border-color: var(--stroke-bright); box-shadow: 0 0 0 3px var(--focus-ring); }
+.voice-mic svg { width: 16px; height: 16px; }
+
+/* Pulsing ring while recording */
+.voice-mic.listening { color: rgb(var(--accent-rgb)); border-color: rgb(var(--accent-rgb)); }
+.voice-mic.listening::after {
+  content: ''; position: absolute; inset: -5px; border-radius: 50%;
+  border: 2px solid rgb(var(--accent-rgb) / 0.6);
+  animation: voice-pulse 1.4s var(--ease-out) infinite;
+}
+@keyframes voice-pulse {
+  0% { transform: scale(0.8); opacity: 1; }
+  100% { transform: scale(1.5); opacity: 0; }
+}
+
+/* Live input level */
+.voice-meter { flex: none; width: 56px; height: 4px; border-radius: 999px; overflow: hidden;
+  background: var(--control-bg); border: 1px solid var(--stroke); }
+.voice-meter-fill { display: block; height: 100%; width: 0;
+  background: rgb(var(--accent-rgb)); transition: width var(--dur-fast) linear; }
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-mic.listening::after { animation: none; opacity: 0.5; }
+}
+body.reduce-effects .voice-mic.listening::after { animation: none !important; opacity: 0.5; }
+
+@media (prefers-reduced-motion: reduce) { .voice-meter-fill { transition: none; } }
+body.reduce-effects .voice-meter-fill { transition: none; }

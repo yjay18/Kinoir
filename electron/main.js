@@ -12,6 +12,8 @@ const media = require('./media');
 const nativeplay = require('./nativeplay');
 const previews = require('./previews');
 const subtitles = require('./subtitles');
+const ai = require('./ai');
+const drive = require('./drive');
 
 // Keep the development menu and user-data location branded too; packaged builds
 // also receive this name from productName in package.json.
@@ -57,26 +59,69 @@ function saveMainPreferences(prefs) {
   } catch { /* the session still works even if preferences cannot persist */ }
 }
 
-function readBraveKey() {
+// API keys are stored encrypted by macOS (safeStorage) under `<name>KeyEncrypted`.
+function readSecret(name) {
   try {
-    if (!mainPreferences.braveKeyEncrypted || !safeStorage.isEncryptionAvailable()) return '';
-    return safeStorage.decryptString(Buffer.from(mainPreferences.braveKeyEncrypted, 'base64'));
+    const stored = mainPreferences[`${name}KeyEncrypted`];
+    if (!stored || !safeStorage.isEncryptionAvailable()) return '';
+    return safeStorage.decryptString(Buffer.from(stored, 'base64'));
   } catch { return ''; }
 }
 
-function storeBraveKey(value) {
+function storeSecret(name, value) {
   const key = String(value || '').trim();
-  if (!key) delete mainPreferences.braveKeyEncrypted;
+  if (!key) delete mainPreferences[`${name}KeyEncrypted`];
   else {
     if (!safeStorage.isEncryptionAvailable()) throw new Error('Encrypted storage is unavailable');
-    mainPreferences.braveKeyEncrypted = safeStorage.encryptString(key).toString('base64');
+    mainPreferences[`${name}KeyEncrypted`] = safeStorage.encryptString(key).toString('base64');
   }
   saveMainPreferences(mainPreferences);
+}
+
+const readBraveKey = () => readSecret('brave');
+const storeBraveKey = value => storeSecret('brave', value);
+
+const AI_PROVIDERS = ['auto', 'anthropic', 'openai', 'ollama'];
+
+// models.anthropic / models.openai are the chat models; *Quick are optional
+// faster models for background jobs, falling back to the chat model when empty.
+const MODEL_SLOTS = ['anthropic', 'openai', 'anthropicQuick', 'openaiQuick'];
+
+function aiSettings() {
+  const saved = mainPreferences.ai || {};
+  return {
+    provider: AI_PROVIDERS.includes(saved.provider) ? saved.provider : 'auto',
+    models: { ...ai.DEFAULT_MODELS, ...(saved.models || {}) }
+  };
+}
+
+/* The provider a request actually uses: an API with a key first ("auto"),
+   local Ollama when no key is set or the user picked it. */
+/* Startup check that never touches the keychain (it may not answer this early):
+   local AI is needed only when picked, or when no API key is saved at all. */
+function needsLocalAi() {
+  const { provider } = aiSettings();
+  if (provider === 'ollama') return true;
+  const names = provider === 'auto' ? ['anthropic', 'openai'] : [provider];
+  return !names.some(name => mainPreferences[`${name}KeyEncrypted`]);
+}
+
+function resolveAi(task = 'chat') {
+  const { provider, models } = aiSettings();
+  const order = provider === 'auto' ? ['anthropic', 'openai'] : [provider];
+  for (const name of order) {
+    if (name === 'ollama') break;
+    const key = readSecret(name);
+    const model = (task === 'quick' && models[`${name}Quick`]) || models[name];
+    if (key && model) return { provider: name, model, key };
+  }
+  return { provider: 'ollama' };
 }
 
 const mainPreferences = loadMainPreferences();
 const serverRuntime = {
   packsRoot: PACKS_ROOT,
+  ai: { resolve: resolveAi, openaiKey: () => readSecret('openai') },   // OpenAI also serves voice search
   resourcesDir: process.resourcesPath,
   air: {
     enabled: Boolean(mainPreferences.airEnabled),
@@ -164,6 +209,26 @@ ipcMain.handle('build-preview-from-file', async (_e, { id, path: fp } = {}) => {
   } catch (err) { return { ok: false, error: String(err.message || err) }; }
 });
 
+// Google Drive: online-only state and in-place downloads (see drive.js).
+ipcMain.handle('drive-state', (_e, paths) => drive.driveState(paths));
+ipcMain.handle('drive-download', async (_e, paths) => {
+  const results = [];
+  for (const fp of Array.isArray(paths) ? paths : []) {
+    if (!drive.isDrivePath(fp) || !await isApprovedLibraryVideo(fp)) continue;
+    results.push(drive.start(path.resolve(fp)));
+  }
+  return results;
+});
+ipcMain.handle('drive-cancel', (_e, paths) =>
+  (Array.isArray(paths) ? paths : []).map(fp => drive.cancel(String(fp))));
+ipcMain.handle('drive-downloads', () => drive.list());
+ipcMain.handle('drive-resolve', async (_e, ids) => {
+  const found = await drive.resolveDriveIds(ids);
+  console.log(`[kinoir] Drive links: ${Object.keys(found).length} of ${Array.isArray(ids) ? ids.length : 0} found on this Mac`);
+  return found;
+});
+drive.onProgress(job => mainWindow?.webContents.send('drive-progress', job));
+
 let mainWindow = null;
 let serverInfo = null;
 
@@ -196,6 +261,10 @@ async function createWindow() {
     }
   });
 
+  // Dev runs: echo page warnings/errors into the terminal.
+  if (!app.isPackaged) mainWindow.webContents.on('console-message', ({ level, message }) => {
+    if (level === 'warning' || level === 'error') console.log(`[page ${level}] ${message}`);
+  });
   // Google Drive / any external http link → default browser, not a new app window.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) { shell.openExternal(url); return { action: 'deny' }; }
@@ -444,6 +513,33 @@ ipcMain.handle('set-brave-key', (_event, value) => {
   try { storeBraveKey(value); return { ok: true, configured: Boolean(readBraveKey()) }; }
   catch (error) { return { ok: false, error: String(error.message || error) }; }
 });
+ipcMain.handle('get-ai-settings', () => {
+  const { provider, models } = aiSettings();
+  return { provider, models, active: resolveAi().provider,
+    keys: { anthropic: Boolean(readSecret('anthropic')), openai: Boolean(readSecret('openai')) } };
+});
+ipcMain.handle('set-ai-settings', (_event, { provider, models } = {}) => {
+  const current = aiSettings();
+  const clean = {};
+  for (const slot of MODEL_SLOTS)
+    clean[slot] = String(models?.[slot] ?? current.models[slot] ?? '').trim().slice(0, 100);
+  mainPreferences.ai = { provider: AI_PROVIDERS.includes(provider) ? provider : current.provider, models: clean };
+  saveMainPreferences(mainPreferences);
+  const active = resolveAi().provider;
+  if (active === 'ollama') void startOllama();      // switched to local: bring it up now
+  return { ok: true, active };
+});
+ipcMain.handle('set-ai-key', (_event, { provider, key } = {}) => {
+  if (!['anthropic', 'openai'].includes(provider)) return { ok: false, error: 'unknown provider' };
+  try { storeSecret(provider, key); return { ok: true, configured: Boolean(readSecret(provider)) }; }
+  catch (error) { return { ok: false, error: String(error.message || error) }; }
+});
+ipcMain.handle('list-ai-models', async (_event, provider) => {
+  const key = ['anthropic', 'openai'].includes(provider) ? readSecret(provider) : '';
+  if (!key) return { ok: false, models: [], error: 'Add a key first' };
+  try { return { ok: true, models: await ai.listModels(provider, key) }; }
+  catch (error) { return { ok: false, models: [], error: String(error.message || error) }; }
+});
 ipcMain.handle('brave-search', async (_event, query) => {
   const key = readBraveKey();
   const q = String(query || '').trim().slice(0, 500);
@@ -509,8 +605,10 @@ app.whenReady().then(async () => {
   resolveFfmpeg();
   buildMenu();
   await createWindow();
-  // Optional AI should never delay normal app startup.
-  void startOllama();
+  // Optional AI should never delay startup, and local Ollama only runs when no
+  // API key is in use — it costs a lot of CPU.
+  if (needsLocalAi()) void startOllama();
+  else console.log('[kinoir] using an API key for AI; local Ollama not started');
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -519,6 +617,7 @@ app.whenReady().then(async () => {
 app.on('before-quit', () => { 
   if (ollamaProcess) { try { ollamaProcess.kill(); } catch {} }
   try { media.killAllSessions(); } catch { /* nothing to clean */ } 
+  drive.cancelAll();
 });
 
 app.on('window-all-closed', () => {

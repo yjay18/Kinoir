@@ -23,6 +23,8 @@ import {
   sendChat, syncSuggestionScopeUi
 } from './concierge.js';
 import { focusFirst } from './nav.js';
+import { initVoiceSearch } from './voice.js';
+import { attachDriveCopies } from './download.js';
 import { loadPreviewManifest, startPreviewWorker } from './previews.js';
 import { applyTheme, watchSystemTheme } from './theme.js';
 import { startLocalAvailabilityMonitor } from './local-media.js';
@@ -63,6 +65,18 @@ document.addEventListener('playing', event => {
   if (media.matches('[data-dim-next]')) media.nextElementSibling?.classList.add('off');
 }, true);
 
+// Previews are silent and pause while Kinoir is in the background (e.g. a movie in IINA).
+const previewVideos = () => document.querySelectorAll('video[data-preview-reveal]');
+// app-inactive also parks the blurred ambient orbs so they don't use the GPU under IINA.
+window.addEventListener('blur', () => {
+  document.body.classList.add('app-inactive');
+  previewVideos().forEach(v => v.pause());
+});
+window.addEventListener('focus', () => {
+  document.body.classList.remove('app-inactive');
+  previewVideos().forEach(v => v.play().catch(() => {}));
+});
+
 const modalBackground = [document.querySelector('header'), $('#view'), $('#chat-panel'),
   document.querySelector('footer')].filter(Boolean);
 new MutationObserver(() => {
@@ -75,6 +89,8 @@ new MutationObserver(() => {
 $('#brand').addEventListener('click', () => resetSearchAndGoHome());
 $('#btn-add').addEventListener('click', () => openAddModal());
 $('#btn-chat').addEventListener('click', () => toggleChat());
+$('#btn-picker').addEventListener('click', () => { state.view = { name: 'picker' }; render(); });
+initVoiceSearch();
 $('#btn-scope').addEventListener('click', () =>
   setOutsideSuggestions(!state.settings.allowOutsideSuggestions));
 $('#btn-settings').addEventListener('click', () => openSettings());
@@ -155,7 +171,9 @@ if (cleaned.length !== state.library.length) { state.library = cleaned; saveLibr
 syncSuggestionScopeUi();
 render();
 startLocalAvailabilityMonitor();
-loadPreviewManifest().then(() => render());
+// Only the detail hero reads the manifest at render time (hover checks it live),
+// so don't rebuild every home row just because it arrived.
+loadPreviewManifest().then(() => { if (state.view.name === 'detail') render(); });
 if (isAirClient) loadFromFolder(true);             // Air viewer: the Mac's library is the truth
 else if (!state.library.length) loadFromFolder(true);   // pick up a shared library/ folder if present
 else saveLibrary();                                // recreate/update library/library.json on launch
@@ -165,6 +183,8 @@ if (!isAirClient && state.settings.onboardingVersion !== 1)
 // Background semantic indexing (not on Air viewers — phones shouldn't build embeddings).
 // Previews start first so a title opened immediately can begin preparing its teaser.
 if (!isAirClient) {
+  // after a possible library load from disk, link Drive-link titles to their Mac copies
+  setTimeout(() => attachDriveCopies().then(n => { if (n && state.view.name !== 'player') render(); }), 1500);
   if (!state.settings.reduceEffects) startPreviewWorker();
   // Parse the sizeable semantic-search runtime only after the initial interface
   // has settled, then let the browser choose an idle period for indexing.
@@ -174,4 +194,5 @@ if (!isAirClient) {
     if ('requestIdleCallback' in window) requestIdleCallback(begin, { timeout: 30000 });
     else setTimeout(begin, 2000);
   }, 8000);
+  void import('./runtimes.js').then(({ startRuntimeWorker }) => startRuntimeWorker()).catch(() => {});
 }

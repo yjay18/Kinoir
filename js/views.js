@@ -2,7 +2,7 @@
 import { state, store, saveLibrary, sampleItems, isAirClient } from './state.js';
 import { $, $$, esc, toast } from './dom.js';
 import { coverSrc, gradientFor, coverHtml } from './covers.js';
-import { formatDate, formatShowDates, episodeMeta } from './format.js';
+import { episodeCode, formatDate, formatShowDates, episodeMeta } from './format.js';
 import { itemText, itemCategories, CATEGORY_ORDER, playablePosition } from './taxonomy.js';
 import { driveFileId, embedUrl } from './drive.js';
 import { hidePop } from './hover.js';
@@ -11,9 +11,18 @@ import { openAddModal, loadFromFolder, importLibraryFile } from './modals.js';
 import { initLocalPlayer, destroyLocalPlayer } from './player.js';
 import { openMoreMenu } from './subtitles.js';
 import { hasPreview, invalidatePreview, previewUrl, requestPreview } from './previews.js';
+import { enrichDetail, refreshScores, isScoring } from './ai.js';
+import { pickerHtml, bindPicker } from './picker.js';
+import { insightsHtml, bindInsights } from './insights.js';
+import { smartRowsHtml, bindSmartRows } from './smartrows.js';
+import { downloadButtonHtml, bindDownload } from './download.js';
+import {
+  isEpisodeAvailable, seasonAvailability, isEpisodeWatched, setEpisodeWatched,
+  markWatchedThrough, setSeasonWatched, noteEpisodeStarted, formatRuntime
+} from './progress.js';
 import {
   hasLocalDownload, hasMissingLocalFile, hasMissingLocalMedia,
-  scheduleLocalAvailabilityRefresh
+  scheduleLocalAvailabilityRefresh, refreshLocalAvailability
 } from './local-media.js';
 
 function localPathFor(item, s = 0, e = 0) {
@@ -55,42 +64,141 @@ window.addEventListener('resize', () => {
 });
 
 export function render() {
-  // The header search field survives a view render.  Keep its native focus
-  // while filtering so the debounced keyword/semantic updates do not move the
-  // caret to the first card (most noticeable when pressing Backspace).
-  const activeElement = document.activeElement;
-  const preserveTextFocus = activeElement?.isConnected &&
-    activeElement.matches?.('input, textarea, select, [contenteditable="true"]');
-  hidePop();
-  destroyLocalPlayer();
   const main = $('#view');
-  if (state.view.name === 'home')   main.innerHTML = homeHtml();
-  if (state.view.name === 'detail') main.innerHTML = detailHtml(state.view.id);
-  if (state.view.name === 'player') {
-    main.innerHTML = playerHtml(state.view);
-    const { id, s = 0, e = 0 } = state.view;
-    if (localPathFor(state.library.find(i => i.id === id), s, e))
-      initLocalPlayer(id, s, e);
-  }
-  bindView();
-  if (!preserveTextFocus) focusFirst();
-  scheduleLocalAvailabilityRefresh();
-  if (state.view.name === 'detail' && !state.settings.reduceEffects) {
-    const item = state.library.find(i => i.id === state.view.id);
-    if (item && !hasPreview(item.id)) {
-      requestPreview(item).then(ready => {
-        if (ready && state.view.name === 'detail' && state.view.id === item.id) render();
+  const viewKey = JSON.stringify([state.view.name, state.view.id]);
+  const viewChanged = main.dataset.viewKey !== viewKey;
+  const reduceMotion = state.settings.reduceEffects || document.body.classList.contains('reduce-effects') ||
+    matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const playerChange = state.view.name === 'player' || main.dataset.viewName === 'player';
+  const useViewTransition = viewChanged && main.hasChildNodes() && !reduceMotion && !playerChange &&
+    Boolean(document.startViewTransition);
+  const revision = main._renderRevision = (main._renderRevision || 0) + 1;
+  main._viewTransition?.skipTransition();
+  main._rowObserver?.disconnect();
+  const update = () => {
+    if (revision !== main._renderRevision) return;
+    const focusedIndex = $$('.focusable', main).indexOf(document.activeElement);
+    // The header search field survives a view render.  Keep its native focus
+    // while filtering so the debounced keyword/semantic updates do not move the
+    // caret to the first card (most noticeable when pressing Backspace).
+    const activeElement = document.activeElement;
+    const preserveTextFocus = activeElement?.isConnected && !main.contains(activeElement) &&
+      activeElement.matches?.('input, textarea, select, [contenteditable="true"]');
+    hidePop();
+    destroyLocalPlayer();
+    if (state.view.name === 'home')   main.innerHTML = homeHtml();
+    if (state.view.name === 'detail') main.innerHTML = detailHtml(state.view.id);
+    if (state.view.name === 'picker') main.innerHTML = pickerHtml();
+    if (state.view.name === 'player') {
+      main.innerHTML = playerHtml(state.view);
+      const { id, s = 0, e = 0 } = state.view;
+      if (localPathFor(state.library.find(i => i.id === id), s, e))
+        initLocalPlayer(id, s, e);
+    }
+    bindView();
+    const viewItem = state.view.name === 'detail' ? state.library.find(i => i.id === state.view.id) : null;
+    if (state.view.name === 'home') bindSmartRows(main);
+    if (state.view.name === 'picker') bindPicker(main);
+    if (viewItem) {
+      bindInsights(main, viewItem); bindDownload(main, viewItem);
+      void refreshLocalAvailability().then(() => {
+        if (state.view.name === 'detail' && state.view.id === viewItem.id) syncEpisodeAvailability(viewItem);
       });
     }
-    const video = $('.hero-video-bg', main);
-    if (item && video) video.addEventListener('error', () => {
-      invalidatePreview(item.id);
-      video.remove();
-      requestPreview(item).then(ready => {
-        if (ready && state.view.name === 'detail' && state.view.id === item.id) render();
+    if (!preserveTextFocus) {
+      const candidates = $$('.focusable', main);
+      const sameControl = element => element && (activeElement.id
+        ? element.id === activeElement.id
+        : element.tagName === activeElement.tagName &&
+          JSON.stringify(element.dataset) === JSON.stringify(activeElement.dataset));
+      const replacement = !viewChanged && focusedIndex >= 0
+        ? (sameControl(candidates[focusedIndex]) ? candidates[focusedIndex] : candidates.find(sameControl)) : null;
+      if (replacement) replacement.focus({ preventScroll: true });
+      else focusFirst();
+    }
+    scheduleLocalAvailabilityRefresh();
+    if (state.view.name === 'detail') {
+      const id = state.view.id;
+      enrichDetail(state.library.find(i => i.id === id)).then(changed => {
+        if (changed && state.view.name === 'detail' && state.view.id === id) render();
       });
-    }, { once: true });
-  }
+    }
+    if (state.view.name === 'detail' && !reduceMotion) {
+      const item = state.library.find(i => i.id === state.view.id);
+      const watchPreview = video => video.addEventListener('error', () => {
+        if (main.dataset.viewKey !== viewKey) return;
+        invalidatePreview(item.id);
+        video.remove();
+        $('.hero-backdrop', main)?.classList.remove('off');
+        $('.hero-video-overlay', main)?.remove();
+        requestPreview(item).then(ready => {
+          if (ready && state.view.name === 'detail' && state.view.id === item.id) showPreview();
+        });
+      }, { once: true });
+      const showPreview = () => {
+        if (!main.isConnected || main.dataset.viewKey !== viewKey || $('.hero-video-bg', main) ||
+            state.settings.reduceEffects || document.body.classList.contains('reduce-effects') ||
+            matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        const hero = $('.hero-detail', main);
+        if (!hero) return;
+        const video = document.createElement('video');
+        watchPreview(video);
+        video.className = 'hero-video-bg';
+        video.src = previewUrl(item.id);
+        video.autoplay = video.loop = video.playsInline = video.muted = true;
+        video.setAttribute('data-preview-reveal', '');
+        video.setAttribute('data-dim-next', '');
+        video.setAttribute('data-remove-on-error', '');
+        const overlay = document.createElement('div');
+        overlay.className = 'hero-video-overlay';
+        $('.hero-backdrop', hero)?.before(video);
+        $('.hero-backdrop', hero)?.after(overlay);
+      };
+      if (item && !hasPreview(item.id)) {
+        requestPreview(item).then(ready => {
+          if (ready && state.view.name === 'detail' && state.view.id === item.id) showPreview();
+        });
+      }
+      const video = $('.hero-video-bg', main);
+      if (item && video) watchPreview(video);
+    }
+    main.classList.toggle('view-native', useViewTransition);
+    main.dataset.viewKey = viewKey;
+    main.dataset.viewName = state.view.name;
+    main.classList.toggle('view-arriving', viewChanged && !reduceMotion);
+    main.classList.toggle('view-fallback', viewChanged && !reduceMotion && !useViewTransition);
+    main._enteredRows ||= new Set();
+    if (!reduceMotion && typeof IntersectionObserver !== 'undefined') {
+      main._rowObserver = new IntersectionObserver(entries => {
+        for (const { target, isIntersecting } of entries) {
+          if (!isIntersecting) continue;
+          const key = $('.row-title', target)?.firstChild?.textContent.trim();
+          if (!main._enteredRows.has(key)) {
+            main._enteredRows.add(key);
+            target.classList.add('row-enter');
+          }
+          main._rowObserver.unobserve(target);
+        }
+      });
+      $$('.row-section', main).forEach(row => {
+        if (!main._enteredRows.has($('.row-title', row)?.firstChild?.textContent.trim())) main._rowObserver.observe(row);
+      });
+    }
+  };
+  // Player updates stay synchronous to preserve autoplay and viewport-fixed controls.
+  main.classList.toggle('view-native', useViewTransition);
+  if (useViewTransition) {
+    const transition = main._viewTransition = document.startViewTransition(update);
+    transition.ready.catch(() => {
+      if (revision === main._renderRevision) main.classList.add('view-fallback');
+    });   // Chromium may skip a snapshot while the window is hidden.
+    transition.finished.finally(() => {
+      if (main._viewTransition === transition) {
+        main._viewTransition = null;
+        main.classList.remove('view-native');
+      }
+    }).catch(() => {});
+  } else update();
 }
 
 /* ---------- Home ---------- */
@@ -102,7 +210,7 @@ function matches(item) {
     .toLowerCase().includes(q);
 }
 
-function cardHtml(item, sub) {
+export function cardHtml(item, sub) {
   return `<button class="card focusable" data-open="${item.id}">
     ${coverHtml(item)}
     <div class="card-label">
@@ -114,7 +222,7 @@ function cardHtml(item, sub) {
   </button>`;
 }
 
-function rowHtml(title, items, subFn) {
+export function rowHtml(title, items, subFn) {
   if (!items.length) return '';
   const visibleItems = items.slice(0, 60);
   return `<section class="row-section">
@@ -157,7 +265,7 @@ let heroPool = [], heroIndex = 0, heroTimer = null;
 function heroHtml(item) {
   const resume = state.watchLog.some(w => w.itemId === item.id);
   const dates = formatShowDates(item);
-  return `<section class="hero glass">
+  return `<section class="hero hero-featured glass">
     <div class="hero-backdrop" style="background:${coverSrc(item)
       ? `url('${esc(coverSrc(item))}') center/cover` : gradientFor(item.title)}"></div>
     <button class="hero-side hero-side-left focusable" data-hero-prev title="Previous featured title" aria-label="Previous featured title">
@@ -234,7 +342,7 @@ function scheduleHeroRotation() {
   heroTimer = setInterval(() => {
     const slot = $('#hero-slot');
     if (!slot || state.view.name !== 'home') { clearInterval(heroTimer); return; }
-    if (slot.matches(':hover')) return;             // paused while you're looking at it
+    if (slot.matches(':hover') || document.hidden) return;   // paused while you're looking at it, or can't
     moveHero(1);
   }, 12000);
 }
@@ -272,7 +380,7 @@ function homeHtml() {
 
   const cw = rowHtml('Continue Watching', continueItems.map(c => c.item), item => {
     const log = continueItems.find(c => c.item.id === item.id).log;
-    return item.type === 'show' ? `S${log.s + 1} · E${log.e + 1}` : 'Resume';
+    return item.type === 'show' ? episodeCode(item, log.s, log.e) : 'Resume';
   });
 
   let genreRows = '';
@@ -304,7 +412,7 @@ function homeHtml() {
   }
 
   const body =
-    hero + cw + watchedRow + genreRows +
+    hero + cw + smartRowsHtml() + watchedRow + genreRows +
     rowHtml('Movies', items.filter(i => i.type === 'movie')) +
     rowHtml('TV Shows', items.filter(i => i.type === 'show'));
 
@@ -312,6 +420,74 @@ function homeHtml() {
 }
 
 /* ---------- Detail ---------- */
+function seasonLabel(item, s) {
+  const season = item.seasons[s];
+  let code = episodeCode(item, s, 0).split(' · ')[0];
+  if (!season.episodes?.length) {
+    if (/specials/i.test(season.name || '')) code = 'S0';
+    else if (season.name?.match(/\d+/)) code = `S${season.name.match(/\d+/)[0]}`;
+  }
+  return code === 'S0' ? 'Specials' : code;
+}
+
+function seasonWatchButton(item, s) {
+  const episodes = item.seasons[s]?.episodes || [];
+  if (!episodes.length) return '';
+  const watched = episodes.every(ep => ep.watched);
+  return `<button type="button" class="season-mark focusable ${watched ? 'on' : ''}"
+    data-season-watched="${esc(item.id)}" data-s="${s}" aria-pressed="${watched}"
+    aria-label="${watched ? 'Unmark' : 'Mark'} ${esc(seasonLabel(item, s))} as watched"
+    title="Mark or unmark the whole season"><span aria-hidden="true">✓</span> season</button>`;
+}
+
+function syncEpisodeWatched(item) {
+  for (const row of $$('#view [data-episode-row]')) {
+    const play = $('.ep-btn', row), tick = $('[data-episode-watched]', row);
+    if (play.dataset.play !== String(item.id)) continue;
+    const s = +play.dataset.s, e = +play.dataset.e, watched = isEpisodeWatched(item, s, e);
+    row.classList.toggle('is-watched', watched);
+    tick.classList.toggle('on', watched);
+    tick.setAttribute('aria-pressed', String(watched));
+    tick.setAttribute('aria-label', `${watched ? 'Unmark' : 'Mark'} ${episodeCode(item, s, e)} as watched`);
+  }
+  for (const button of $$('#view [data-season-watched]')) {
+    if (button.dataset.seasonWatched !== String(item.id)) continue;
+    const s = +button.dataset.s, watched = item.seasons[s].episodes.every(ep => ep.watched);
+    button.classList.toggle('on', watched);
+    button.setAttribute('aria-pressed', String(watched));
+    button.setAttribute('aria-label', `${watched ? 'Unmark' : 'Mark'} ${seasonLabel(item, s)} as watched`);
+  }
+}
+
+function syncEpisodeAvailability(item) {
+  for (const row of $$('#view [data-episode-row]')) {
+    const play = $('.ep-btn', row);
+    if (play.dataset.play !== String(item.id)) continue;
+    const available = isEpisodeAvailable(item, +play.dataset.s, +play.dataset.e);
+    row.classList.toggle('is-missing', !available);
+    $('.ep-missing', row).hidden = available;
+    $('.ep-play', row).hidden = !available;
+  }
+  for (const tab of $$('#view [data-season-tab]')) {
+    const { available, total } = seasonAvailability(item, +tab.dataset.seasonTab);
+    tab.classList.toggle('is-empty', !available);
+    $('.season-count', tab).textContent = available < total ? `${available}/${total}` : '';
+  }
+}
+
+function scoresHtml(item) {
+  const rt = item.rt;
+  const has = rt?.url && (rt.audience != null || rt.critics != null);
+  const part = (v, label) => v == null ? '' : `<span class="rt-score"><b>${v}%</b> ${label}</span>`;
+  const refresh = isAirClient ? '' : `<button type="button" class="rt-refresh focusable ${isScoring(item.id) ? 'spinning' : ''}"
+    data-refresh-scores="${item.id}" title="${has ? 'Check Rotten Tomatoes again' : 'Look up Rotten Tomatoes scores'}"
+    aria-label="Refresh Rotten Tomatoes scores">↻</button>`;
+  if (!has) return refresh ? `<div class="rt-scores muted">${rt?.checked ? 'No Rotten Tomatoes scores found' : 'Rotten Tomatoes scores'}${refresh}</div>` : '';
+  return `<div class="rt-scores"><a class="rt-link" href="${esc(rt.url)}" target="_blank" rel="noopener"
+    title="From Rotten Tomatoes, checked ${esc(new Date(rt.checked).toLocaleDateString())}">
+    ${part(rt.audience, 'Popcornmeter')}${part(rt.critics, 'Tomatometer')}</a>${refresh}</div>`;
+}
+
 function detailHtml(id) {
   const item = state.library.find(i => i.id === id);
   if (!item) { state.view = { name: 'home' }; return homeHtml(); }
@@ -323,7 +499,7 @@ function detailHtml(id) {
   const head = `<section class="hero hero-detail glass">
     <button class="detail-back focusable" data-action="back" title="Back" aria-label="Back">Back <kbd>⎋</kbd></button>
     ${previewEnabled ? `<video class="hero-video-bg" src="${previewUrl(item.id)}"
-      autoplay loop playsinline data-preview-reveal data-dim-next data-remove-on-error></video>` : ''}
+      autoplay loop muted playsinline data-preview-reveal data-dim-next data-remove-on-error></video>` : ''}
     <div class="hero-backdrop" style="background:${coverSrc(item)
       ? `url('${esc(coverSrc(item))}') center/cover` : gradientFor(item.title)}"></div>
     ${previewEnabled ? `<div class="hero-video-overlay"></div>` : ''}
@@ -338,18 +514,21 @@ function detailHtml(id) {
         <span class="badge">${item.type === 'show' ? 'Series' : 'Film'}</span>
         ${item.genre ? `<span class="badge">${esc(item.genre)}</span>` : ''}
         ${dates ? `<span class="badge">${esc(dates)}</span>` : ''}
+        ${item.runtime ? `<span class="badge">${esc(formatRuntime(item.runtime))}</span>` : ''}
         ${item.watched ? '<span class="badge watched">Watched</span>' : ''}
         <span class="badge media-missing" data-missing-local="${esc(item.id)}"
           data-has-drive="${hasDrive}" hidden>File unavailable</span>
       </div>
       <h1>${esc(item.title)}</h1>
-      <p class="hero-sub">${esc(item.subtitle || '')}</p>
+      ${scoresHtml(item)}
+      <p class="hero-sub">${esc(item.aiSummary || item.subtitle || '')}</p>
       <div class="hero-actions" data-navrow>
         ${item.type === 'movie'
           ? `<button class="pill-btn accent focusable" data-play="${item.id}"
               ${item.localPath && !driveFileId(item.link) ? `data-local-play="${item.id}"` : ''}>Play</button>` : ''}
         ${item.type === 'movie' && item.localPath && window.kinoir?.openExternalFile
           ? `<button class="pill-btn focusable" data-open-external="${item.id}">Open in IINA</button>` : ''}
+        ${downloadButtonHtml(item)}
         ${inContinueWatching
           ? `<button class="pill-btn focusable" data-clear-watch="${item.id}">Remove from Continue Watching</button>` : ''}
         ${isAirClient ? '' : `<button class="pill-btn focusable" data-relink="${item.id}"
@@ -364,43 +543,62 @@ function detailHtml(id) {
   let body = '';
   if (item.type === 'show') {
     const seasons = item.seasons || [];
-    let defaultSeason = 0;
-    if (state.view.season === undefined) {
-      const lastWatched = state.watchLog.find(w => w.itemId === item.id);
-      if (lastWatched) defaultSeason = lastWatched.s;
-    } else {
-      defaultSeason = state.view.season;
-    }
-    const selectedSeason = Math.min(Math.max(+defaultSeason, 0), Math.max(0, seasons.length - 1));
+    const remembered = store.get('lastSeason', {});
+    const lastWatched = state.watchLog.find(w => w.itemId === item.id);
+    const savedSeason = remembered[item.id];
+    const fallback = Number.isInteger(savedSeason) && seasons[savedSeason] ? savedSeason
+      : Math.max(0, seasons.findIndex((_, s) => seasonAvailability(item, s).available));
+    const defaultSeason = state.view.season ?? lastWatched?.s ?? fallback;
+    const selectedSeason = Number.isInteger(+defaultSeason)
+      ? Math.min(Math.max(+defaultSeason, 0), Math.max(0, seasons.length - 1)) : fallback;
     const season = seasons[selectedSeason];
+    state.view.season = selectedSeason;
+    if (seasons.length && remembered[item.id] !== selectedSeason)
+      store.set('lastSeason', { ...remembered, [item.id]: selectedSeason });
     body = `<div class="detail-body">
-      ${seasons.length > 1 ? `<div class="season-picker glass">
-        <label for="season-select">Season</label>
-        <select id="season-select" class="focusable" data-season-select>
-          ${seasons.map((s, si) => `<option value="${si}" ${si === selectedSeason ? 'selected' : ''}>
-            ${esc(s.name || `Season ${si + 1}`)} · ${(s.episodes || []).length} episodes
-          </option>`).join('')}
-        </select>
+      ${seasons.length > 1 ? `<div class="season-tabs" data-navrow role="group" aria-label="Seasons">
+        ${seasons.map((_, s) => {
+          const { available, total } = seasonAvailability(item, s);
+          return `<button type="button" class="season-tab focusable ${s === selectedSeason ? 'active' : ''} ${available ? '' : 'is-empty'}"
+            data-season-tab="${s}" aria-pressed="${s === selectedSeason}">
+            ${esc(seasonLabel(item, s))}<span class="season-count">${available < total ? `${available}/${total}` : ''}</span>
+          </button>`;
+        }).join('')}
+        ${seasonWatchButton(item, selectedSeason)}
       </div>` : ''}
       <div class="season-block">
-        <div class="season-title">${esc(season?.name || `Season ${selectedSeason + 1}`)}</div>
+        <div class="season-heading" ${seasons.length === 1 ? 'data-navrow' : ''}>
+          <div class="season-title">${esc(season?.name || (season ? seasonLabel(item, selectedSeason) : 'Episodes'))}</div>
+          ${seasons.length === 1 ? seasonWatchButton(item, selectedSeason) : ''}
+        </div>
         <div class="ep-list" data-navrow>
-          ${(season?.episodes || []).map((ep, ei) => `
-            <button class="ep-btn focusable" data-play="${item.id}" data-s="${selectedSeason}" data-e="${ei}"
-              ${(ep.localPath || ep.localAvailable) ? `data-local-file-key="${item.id}/${selectedSeason}/${ei}"
-                data-has-drive="${Boolean(driveFileId(ep.link))}"` : ''}>
-              <span class="ep-num">${ei + 1}</span>
-              <span class="ep-info">
-                <div class="ep-title">${esc(ep.title || `Episode ${ei + 1}`)}</div>
-                ${episodeMeta(ep) ? `<div class="ep-sub">${esc(episodeMeta(ep))}</div>` : ''}
-              </span>
-              <span class="ep-play"></span>
-            </button>`).join('')}
+          ${(season?.episodes || []).map((ep, ei) => {
+            const available = isEpisodeAvailable(item, selectedSeason, ei);
+            const code = episodeCode(item, selectedSeason, ei);
+            const meta = [episodeMeta(ep), formatRuntime(ep.runtime)].filter(Boolean).join(' · ');
+            return `<div class="ep-row ${available ? '' : 'is-missing'} ${ep.watched ? 'is-watched' : ''}" data-episode-row>
+              <button type="button" class="ep-btn focusable" data-play="${esc(item.id)}" data-s="${selectedSeason}" data-e="${ei}">
+                <span class="ep-num">${esc(code.split(' · ')[1])}</span>
+                <span class="ep-info">
+                  <div class="ep-title">${esc(ep.title || code)}</div>
+                  ${meta ? `<div class="ep-sub">${esc(meta)}</div>` : ''}
+                  <div class="ep-sub ep-missing" ${available ? 'hidden' : ''}>Not in your folders</div>
+                </span>
+                <span class="ep-play" ${available ? '' : 'hidden'}></span>
+              </button>
+              <button type="button" class="hero-mark ep-mark focusable ${ep.watched ? 'on' : ''}"
+                data-episode-watched="${esc(item.id)}" data-s="${selectedSeason}" data-e="${ei}"
+                title="Mark watched · Shift-click to mark everything up to here"
+                aria-label="${ep.watched ? 'Unmark' : 'Mark'} ${esc(code)} as watched" aria-pressed="${Boolean(ep.watched)}">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12.5l5 5 10-11"/></svg>
+              </button>
+            </div>`;
+          }).join('')}
         </div>
       </div>
     </div>`;
   }
-  return head + body;
+  return head + insightsHtml(item) + body;
 }
 
 /* ---------- Player ---------- */
@@ -411,12 +609,13 @@ function playerHtml({ id, s, e }) {
   if (item.type === 'show') {
     const ep = item.seasons?.[s]?.episodes?.[e];
     link = ep?.link;
-    sub = `S${s + 1} · E${e + 1}${ep?.title ? ' — ' + ep.title : ''}${ep?.airdate ? ` · ${formatDate(ep.airdate)}` : ''}`;
+    sub = `${episodeCode(item, s, e)}${ep?.title ? ' — ' + ep.title : ''}${ep?.airdate ? ` · ${formatDate(ep.airdate)}` : ''}`;
   }
-  // log for Continue Watching
-  state.watchLog = [{ itemId: id, s: s ?? 0, e: e ?? 0, ts: Date.now() },
-    ...state.watchLog.filter(w => w.itemId !== id)].slice(0, 20);
-  store.set('watchLog', state.watchLog);
+  if (item.type === 'show') {
+    noteEpisodeStarted(item, s ?? 0, e ?? 0);
+    saveLibrary();
+  }
+  rememberWatchPosition(id, s ?? 0, e ?? 0);
 
   const top = `<div class="player-top glass">
       <button class="pill-btn small focusable" data-action="back">Back <kbd>⎋</kbd></button>
@@ -434,6 +633,20 @@ function playerHtml({ id, s, e }) {
 
   const src = embedUrl(link);
   const valid = driveFileId(link);
+  // In the desktop app Google's embedded player asks for a sign-in, so open the
+  // file in the browser where the user is already signed in.
+  if (valid && window.kinoir?.isElectron) {
+    return `<div class="player">
+      ${top}
+      <div class="empty" style="margin:auto"><div class="big">☁</div>
+        <h2>This file isn't on your Mac</h2>
+        <p>Google Drive for desktop doesn't have it in a synced folder, so it plays in your browser.</p>
+        <div class="hero-actions" style="justify-content:center">
+          <a class="pill-btn accent focusable" href="https://drive.google.com/file/d/${esc(valid)}/view"
+            target="_blank" rel="noopener">Open in Google Drive</a>
+        </div></div>
+    </div>`;
+  }
   return `<div class="player">
     ${top}
     ${valid
@@ -444,7 +657,7 @@ function playerHtml({ id, s, e }) {
   </div>`;
 }
 
-function rememberWatchPosition(id, s = 0, e = 0) {
+export function rememberWatchPosition(id, s = 0, e = 0) {
   state.watchLog = [{ itemId: id, s, e, ts: Date.now() },
     ...state.watchLog.filter(w => w.itemId !== id)].slice(0, 20);
   store.set('watchLog', state.watchLog);
@@ -457,13 +670,6 @@ export function removeFromContinueWatching(id) {
   return state.watchLog.length !== before;
 }
 
-function episodePlayable(item, s, e) {
-  const ep = item?.seasons?.[s]?.episodes?.[e];
-  const local = ep && (ep.localPath || ep.localAvailable) &&
-    !hasMissingLocalFile(`${item.id}/${s}/${e}`);
-  return !!(ep && (local || driveFileId(ep.link)));
-}
-
 // Every local file in the desktop app goes to IINA. This intentionally includes
 // MP4/MOV files so macOS/Chromium never chooses QuickTime or the in-app player.
 function useNativePlayer(item, s = 0, e = 0) {
@@ -473,8 +679,13 @@ function useNativePlayer(item, s = 0, e = 0) {
 
 function playLocalNative(item, s = 0, e = 0) {
   const p = localPathFor(item, s, e);
+  if (item.type === 'show') {
+    noteEpisodeStarted(item, s, e);
+    saveLibrary();
+    syncEpisodeWatched(item);
+  }
   rememberWatchPosition(item.id, s, e);
-  const label = item.type === 'show' ? `${item.title} — S${s + 1}E${e + 1}` : item.title;
+  const label = item.type === 'show' ? `${item.title} — ${episodeCode(item, s, e, '')}` : item.title;
   // Collect remaining episode paths in the season for auto-advance (⏭ in mpv)
   let playlist = [];
   if (item.type === 'show') {
@@ -495,8 +706,8 @@ function playLocalNative(item, s = 0, e = 0) {
 export function playEpisode(id, s = 0, e = 0) {
   const item = state.library.find(i => i.id === id);
   if (!item || item.type !== 'show') return false;
-  if (!episodePlayable(item, s, e)) {
-    toast('That episode needs a Drive link or local file first.');
+  if (!isEpisodeAvailable(item, s, e)) {
+    toast('Not in your folders — add the file or a Drive link');
     return false;
   }
   if (useNativePlayer(item, s, e)) { playLocalNative(item, s, e); return true; }
@@ -511,7 +722,7 @@ export function playItem(id) {                 // resume where you left off, els
   const fallback = playablePosition(item) || { s: 0, e: 0 };
   const log = state.watchLog.find(w => w.itemId === id);
   if (item.type === 'show') {
-    const canResume = log && episodePlayable(item, log.s, log.e);
+    const canResume = log && isEpisodeAvailable(item, log.s, log.e);
     playEpisode(id, canResume ? log.s : fallback.s, canResume ? log.e : fallback.e);
     return;
   }
@@ -537,8 +748,33 @@ function bindView() {
     const open = e.target.closest('[data-open]');
     if (open) { state.view = { name: 'detail', id: open.dataset.open }; render(); return; }
 
-    const seasonSelect = e.target.closest('[data-season-select]');
-    if (seasonSelect) return;
+    const seasonTab = e.target.closest('[data-season-tab]');
+    if (seasonTab) {
+      state.view.season = +seasonTab.dataset.seasonTab;
+      render();
+      return;
+    }
+    const episodeTick = e.target.closest('[data-episode-watched]');
+    if (episodeTick) {
+      const item = state.library.find(i => i.id === episodeTick.dataset.episodeWatched);
+      if (item) {
+        const s = +episodeTick.dataset.s, ep = +episodeTick.dataset.e;
+        if (e.shiftKey || e.altKey) markWatchedThrough(item, s, ep);
+        else setEpisodeWatched(item, s, ep, !isEpisodeWatched(item, s, ep));
+        syncEpisodeWatched(item);
+      }
+      return;
+    }
+    const seasonTick = e.target.closest('[data-season-watched]');
+    if (seasonTick) {
+      const item = state.library.find(i => i.id === seasonTick.dataset.seasonWatched);
+      if (item) {
+        const s = +seasonTick.dataset.s;
+        setSeasonWatched(item, s, !item.seasons[s].episodes.every(ep => ep.watched));
+        syncEpisodeWatched(item);
+      }
+      return;
+    }
 
     const play = e.target.closest('[data-play]');
     if (play) {
@@ -560,6 +796,16 @@ function bindView() {
         window.kinoir.openExternalFile(p);
         toast('Opening in IINA…');
       }
+      return;
+    }
+    const rescore = e.target.closest('[data-refresh-scores]');
+    if (rescore) {
+      const item = state.library.find(i => i.id === rescore.dataset.refreshScores);
+      rescore.classList.add('spinning');
+      refreshScores(item).then(changed => {
+        if (state.view.name === 'detail' && state.view.id === item?.id) render();
+        if (!changed) toast('Could not reach Rotten Tomatoes — check the AI provider in Settings');
+      });
       return;
     }
     const featured = e.target.closest('[data-play-featured]');
@@ -616,20 +862,22 @@ function bindView() {
       const direction = Math.sign(+scroll.dataset.scroll);
       const maxLeft = Math.max(0, row.scrollWidth - row.clientWidth);
       if (!maxLeft) return;
+      const behavior = state.settings.reduceEffects ||
+        matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
 
       // Wrap at either edge so the controls never lead to a dead end.
       if (direction < 0 && row.scrollLeft <= cardStep / 2) {
-        row.scrollTo({ left: maxLeft, behavior: 'smooth' });
+        row.scrollTo({ left: maxLeft, behavior });
         return;
       }
       if (direction > 0 && row.scrollLeft >= maxLeft - cardStep / 2) {
-        row.scrollTo({ left: 0, behavior: 'smooth' });
+        row.scrollTo({ left: 0, behavior });
         return;
       }
 
       row.scrollBy({
         left: direction * cardStep * (cardsPerPage + 1),
-        behavior: 'smooth'
+        behavior
       });
       return;
     }
@@ -643,11 +891,11 @@ function bindView() {
     }
   };
 
-  const seasonSelect = $('[data-season-select]');
-  if (seasonSelect) {
-    seasonSelect.onchange = e => {
-      state.view = { name: 'detail', id: state.view.id, season: +e.target.value };
-      render();
-    };
+  const activeTab = $('#view .season-tab.active');
+  if (activeTab) {
+    const tabs = activeTab.closest('.season-tabs');
+    const active = activeTab.getBoundingClientRect(), row = tabs.getBoundingClientRect();
+    const left = active.left < row.left ? active.left - row.left : Math.max(0, active.right - row.right);
+    if (left) tabs.scrollBy({ left, behavior: 'auto' });
   }
 }

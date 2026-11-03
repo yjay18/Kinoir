@@ -6,6 +6,13 @@
 <title>Kinoir</title>
 <script src="js/boot-theme.js"></script>
 <link rel="stylesheet" href="css/styles.css">
+<link rel="stylesheet" href="css/picker.css">
+<link rel="stylesheet" href="css/insights.css">
+<link rel="stylesheet" href="css/library-tools.css">
+<link rel="stylesheet" href="css/voice.css">
+<link rel="stylesheet" href="css/drive.css">
+<link rel="stylesheet" href="css/episodes.css">
+<link rel="stylesheet" href="css/chat-context.css">
 </head>
 <body>
   <!-- Ambient background -->
@@ -25,10 +32,12 @@
       <span class="search-icon">⌕</span>
       <label class="sr-only" for="search-input">Search your library</label>
       <input id="search-input" type="search" placeholder="Search your library…  ( / )" autocomplete="off">
+      <span id="voice-slot"></span>
     </div>
     <nav class="topbar-actions" aria-label="Primary actions">
       <button class="pill-btn" id="btn-add" title="Add title (A)">＋ Add <kbd>A</kbd></button>
       <button class="pill-btn" id="btn-chat" title="AI Concierge (C)">✦ Concierge <kbd>C</kbd></button>
+      <button class="pill-btn" id="btn-picker" title="Pick a movie (P)">♡ Pick <kbd>P</kbd></button>
       <button class="pill-btn scope-btn" id="btn-scope" title="Suggestion scope">⌂ Library</button>
       <button class="pill-btn" id="btn-settings" title="Settings (S)">⚙ <kbd>S</kbd></button>
     </nav>

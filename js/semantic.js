@@ -4,17 +4,15 @@ import { itemRecommendationProfile } from './taxonomy.js';
 
 let embedder = null;
 
-export async function initSemanticSearch() {
-  if (embedder) return embedder;
-
-  // Fully offline local configuration
+// Fully offline: the model is served from /models/ and ONNX's WASM from js/vendor/
+// (both put there by scripts/bundle-model.sh); remote fetches are blocked by the CSP.
+export function initSemanticSearch() {
   env.allowLocalModels = true;
   env.localModelPath = '/models/';
   env.allowRemoteModels = false;
-  // Ensure ONNX uses the local WASM files in the vendor folder
   env.backends.onnx.wasm.wasmPaths = '/js/vendor/';
-
-  embedder = await pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2');
+  embedder ||= pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2')
+    .catch(error => { embedder = null; throw error; });
   return embedder;
 }
 
@@ -29,17 +27,22 @@ let dbPromise = new Promise((resolve, reject) => {
   req.onerror = () => reject('IDB Error');
 });
 
+// Embeddings never change once saved, so search reads them from memory after the first lookup.
+const cache = new Map();
+
 export async function getEmbedding(id) {
+  if (cache.has(id)) return cache.get(id);
   const db = await dbPromise;
   return new Promise(resolve => {
     const tx = db.transaction('embeddings', 'readonly');
     const req = tx.objectStore('embeddings').get(id);
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => { if (req.result) cache.set(id, req.result); resolve(req.result); };
     req.onerror = () => resolve(null);
   });
 }
 
 export async function saveEmbedding(id, array) {
+  cache.set(id, array);
   const db = await dbPromise;
   return new Promise(resolve => {
     const tx = db.transaction('embeddings', 'readwrite');
@@ -49,14 +52,7 @@ export async function saveEmbedding(id, array) {
   });
 }
 
-// Model singleton
-let extractor = null;
-async function getExtractor() {
-  if (!extractor) {
-    extractor = await pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2');
-  }
-  return extractor;
-}
+const getExtractor = initSemanticSearch;
 
 export async function embedText(text) {
   const ex = await getExtractor();
@@ -75,21 +71,24 @@ export function cosineSimilarity(a, b) {
   return dot / (Math.sqrt(nA) * Math.sqrt(nB));
 }
 
-// Background worker to embed items once they have Ollama tags
+// Background worker: embed every title once (title, genre, summary, and tags when present)
 export async function startSemanticWorker() {
   // Wait a moment so we don't block immediate startup
   await new Promise(r => setTimeout(r, 2000));
   for (const item of state.library) {
-    if (item.ollamaTags && item.ollamaTags.length > 0) {
-      const existing = await getEmbedding(item.id);
-      if (!existing) {
-        const profile = itemRecommendationProfile(item);
-        try {
-          const emb = await embedText(profile.text + ' ' + profile.tags.join(' '));
-          await saveEmbedding(item.id, emb);
-        } catch (e) {
-          console.error('Failed to embed', item.id, e);
-        }
+    const existing = await getEmbedding(item.id);
+    if (!existing) {
+      // Inference runs on the main thread: never during playback or while hidden
+      // (a movie in IINA), and only in an idle slot so browsing stays smooth.
+      while (state.view.name === 'player' || document.hidden) await new Promise(r => setTimeout(r, 5000));
+      await new Promise(r => 'requestIdleCallback' in window
+        ? requestIdleCallback(() => r(), { timeout: 5000 }) : setTimeout(r, 200));
+      const profile = itemRecommendationProfile(item);
+      try {
+        const emb = await embedText([profile.text, item.aiSummary, profile.tags.join(' ')].filter(Boolean).join(' '));
+        await saveEmbedding(item.id, emb);
+      } catch (e) {
+        console.error('Failed to embed', item.id, e);
       }
     }
   }

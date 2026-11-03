@@ -1,0 +1,109 @@
+/* ============ Smart rows + library cleanup ============ */
+
+/* ---------- Smart rows (home page) ---------- */
+.smart-row .row-title { display: flex; align-items: center; gap: 8px; }
+.smart-row .row-title .count { margin-left: 0; }
+.smart-controls { margin-left: auto; display: inline-flex; gap: 8px; align-items: center; flex-shrink: 0; }
+.smart-btn { font: inherit; font-size: 0.8rem; color: var(--text-dim); cursor: pointer;
+  background: var(--control-bg); border: 1px solid var(--stroke); border-radius: 12px;
+  padding: 5px 11px; line-height: 1.4; }
+.smart-btn:hover { color: var(--text); background: var(--control-hover); }
+.smart-btn:focus-visible { outline: none; border-color: var(--stroke-bright);
+  box-shadow: 0 0 0 3px var(--focus-ring); }
+.smart-row-empty { color: var(--text-dim); font-size: 0.85rem; padding: 6px 4px 18px; }
+
+.smart-new { margin: 0 0 40px; padding-left: 4px; }
+.smart-new-chip.pill-btn { font-size: .85rem; border-radius: 999px; color: var(--text-dim);
+  background: var(--control-subtle); }
+.smart-new-chip:hover { color: var(--text); background: var(--control-hover); }
+.smart-new-chip[aria-expanded="true"] { color: var(--text); border-color: var(--stroke-bright); }
+.smart-rename-input { min-width: 0; width: min(100%, 520px); font: inherit; color: var(--text);
+  background: var(--control-bg); border: 1px solid var(--stroke); border-radius: 14px;
+  padding: 5px 11px; outline: none; }
+.smart-rename-input:focus { border-color: var(--stroke-bright); box-shadow: 0 0 0 3px var(--focus-ring); }
+.smart-new-form { margin-top: 10px; display: grid; gap: 8px; }
+.smart-new-inputrow { display: flex; gap: 8px; align-items: center; max-width: 520px; }
+.smart-new-input { flex: 1; min-width: 0; font: inherit; color: var(--text);
+  background: var(--control-bg); border: 1px solid var(--stroke);
+  border-radius: 14px; padding: 11px 15px; outline: none; }
+.smart-new-input:focus { border-color: var(--stroke-bright); box-shadow: 0 0 0 3px var(--focus-ring); }
+.smart-new-examples { display: flex; flex-wrap: wrap; gap: 8px; }
+.smart-example { font: inherit; font-size: 0.8rem; color: var(--text-dim); cursor: pointer;
+  background: var(--control-subtle); border: 1px solid var(--stroke); border-radius: 999px;
+  padding: 5px 12px; }
+.smart-example:hover { color: var(--text); background: var(--control-hover); }
+.smart-example:focus-visible { outline: none; border-color: var(--stroke-bright);
+  box-shadow: 0 0 0 3px var(--focus-ring); }
+
+/* shimmer / skeleton row while the model works */
+.shimmer-row { display: flex; gap: 18px; overflow: hidden; padding: 14px 4px 18px; }
+.shimmer-title { width: 220px; height: 22px; border-radius: 8px; margin-bottom: 16px; }
+.shimmer-card { flex-shrink: 0; width: 176px; }
+.shimmer-cover { aspect-ratio: 2 / 3; border-radius: 20px; }
+.shimmer-title, .shimmer-cover {
+  background: linear-gradient(100deg,
+    var(--control-bg) 30%, var(--control-hover) 50%, var(--control-bg) 70%);
+  background-size: 200% 100%;
+  animation: shimmer-slide 1.4s var(--ease-in-out) infinite;
+}
+@keyframes shimmer-slide { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+/* ---------- Library cleanup modal ---------- */
+.cleanup-modal { max-width: 720px; }
+.cleanup-section { margin-bottom: 20px; }
+.cleanup-h { font-size: 0.82rem; font-weight: 700; color: var(--text-dim);
+  text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 10px;
+  display: flex; align-items: center; gap: 8px; }
+.cleanup-spinner { width: 15px; height: 15px; border: 2px solid var(--stroke);
+  border-top-color: var(--accent); border-radius: 50%; animation: spin var(--dur-spin) linear infinite; }
+.cleanup-empty { color: var(--text-dim); font-size: 0.85rem; padding: 4px 2px 8px; }
+.cleanup-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+  border: 1px solid var(--stroke); border-radius: 14px; background: var(--control-subtle);
+  margin-bottom: 8px; transition: background-color var(--dur-fast) var(--ease-out); }
+.cleanup-row:hover, .cleanup-row:focus-within { background: var(--control-bg); }
+.cleanup-copy { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.cleanup-copy b { font-size: 0.92rem; }
+.cleanup-copy small { color: var(--text-dim); font-size: 0.75rem; overflow-wrap: anywhere; line-height: 1.35; }
+.cleanup-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.cleanup-tabs { display: flex; width: fit-content; max-width: 100%; gap: 5px;
+  border: 1px solid var(--stroke); border-radius: 17px; padding: 4px;
+  background: var(--control-subtle); margin-bottom: 20px; }
+.cleanup-tabs .pill-btn { border-color: transparent; background: transparent; padding: 7px 17px; }
+.cleanup-tabs .pill-btn[aria-selected="true"] { background: var(--control-hover); border-color: var(--stroke); }
+.cleanup-missing-show { border-bottom: 1px solid var(--stroke); }
+.cleanup-missing-toggle { display: grid; grid-template-columns: 28px minmax(70px, 1fr) auto minmax(60px, 1fr) 10px;
+  align-items: center; gap: 10px; width: 100%; padding: 10px 4px; border: 0; border-radius: 8px;
+  font: inherit; color: var(--text); background: transparent; text-align: left; cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out); }
+.cleanup-missing-toggle:hover { background: var(--control-bg); }
+.cleanup-missing-toggle:focus-visible { outline: 2px solid var(--stroke-bright); outline-offset: 2px; }
+.cleanup-thumb { width: 28px; height: 40px; overflow: hidden; border-radius: 5px; background: var(--control-bg); }
+.cleanup-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.cleanup-missing-title { font-size: .85rem; font-weight: 600; }
+.cleanup-missing-title, .cleanup-missing-range { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cleanup-missing-count, .cleanup-missing-range, .cleanup-season-lines, .cleanup-missing-note {
+  color: var(--text-dim); font-size: .75rem; line-height: 1.5; }
+.cleanup-chevron { color: var(--text-dim); transition: transform var(--dur-fast) var(--ease-out); }
+.cleanup-missing-toggle[aria-expanded="true"] .cleanup-chevron { transform: rotate(90deg); }
+.cleanup-season-lines { list-style: none; margin: 0; padding: 0 24px 12px 42px; overflow-wrap: anywhere; }
+.cleanup-season-lines li + li { margin-top: 4px; }
+.cleanup-missing-note { margin: 16px 0 0; }
+
+@media (max-width: 620px) {
+  .smart-row .row-title { flex-wrap: wrap; }
+  .cleanup-row { flex-wrap: wrap; }
+  .cleanup-actions { flex-wrap: wrap; }
+  .cleanup-tabs .pill-btn { padding: 7px 10px; }
+  .cleanup-missing-toggle { grid-template-columns: 28px minmax(0, 1fr) 10px; gap: 2px 10px; }
+  .cleanup-thumb { grid-row: 1 / 4; }
+  .cleanup-missing-count, .cleanup-missing-range { grid-column: 2; }
+  .cleanup-chevron { grid-column: 3; grid-row: 1 / 4; }
+  .shimmer-row { gap: 13px; }
+  .shimmer-card { width: 148px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shimmer-title, .shimmer-cover, .cleanup-spinner { animation: none; }
+  .cleanup-missing-toggle, .cleanup-chevron, .cleanup-tabs .pill-btn { transition: none; }
+}
+body.reduce-effects :is(.shimmer-title, .shimmer-cover, .cleanup-spinner) { animation: none; }
+body.reduce-effects :is(.cleanup-missing-toggle, .cleanup-chevron, .cleanup-tabs .pill-btn) { transition: none; }

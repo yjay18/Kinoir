@@ -12,6 +12,9 @@ const media = require('./media');
 const scanner = require('./scanner');
 const previews = require('./previews');
 const subtitles = require('./subtitles');
+const ai = require('./ai');
+const { transcribe, MAX_BYTES: MAX_VOICE_BYTES } = require('./transcribe');
+const drive = require('./drive');
 
 const MEDIA_MIME = {
   '.m3u8': 'application/vnd.apple.mpegurl',
@@ -24,6 +27,7 @@ const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
+  '.wasm': 'application/wasm',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
@@ -41,8 +45,8 @@ const MIME = {
 const STATIC_PREFIXES = ['/css/', '/js/', '/models/'];
 const REMOTE_POST_ROUTES = new Set(['/api/concierge']);
 const SECURITY_HEADERS = {
-  'Content-Security-Policy': "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; media-src 'self' blob: https: http:; frame-src https://drive.google.com https://docs.google.com; connect-src 'self' https://api.tvmaze.com https://en.wikipedia.org https://api.search.brave.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; media-src 'self' blob: https: http:; frame-src https://drive.google.com https://docs.google.com; connect-src 'self' https://api.tvmaze.com https://en.wikipedia.org https://api.search.brave.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+  'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()',
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY'
@@ -175,6 +179,61 @@ async function ollamaConcierge(res, body) {
     }
   } catch { /* aborted or client disconnected */ }
   res.end();
+}
+
+/* POST /api/concierge on a cloud provider: same request shape as Ollama, and the
+   reply is re-emitted as Ollama-style NDJSON so every caller works unchanged. */
+async function cloudConcierge(res, body, chosen) {
+  let payload;
+  try { payload = JSON.parse(body || '{}'); }
+  catch { return send(res, 400, JSON.stringify({ error: 'bad JSON' }), { 'Content-Type': 'application/json' }); }
+  const ac = new AbortController();
+  res.on('close', () => ac.abort());
+  const line = obj => res.write(JSON.stringify(obj) + '\n');
+  let started = false;
+  try {
+    for await (const delta of ai.streamChat({
+      ...chosen,
+      messages: Array.isArray(payload.messages) ? payload.messages : [],
+      format: payload.format,
+      // JSON and low-temperature jobs (tags, title fixes) are quick lookups
+      effort: payload.format || payload.temperature === 0 ? 'low' : 'medium',
+      signal: ac.signal
+    })) {
+      if (!started) {
+        res.writeHead(200, { 'Cache-Control': 'no-store', 'Content-Type': 'application/x-ndjson; charset=utf-8' });
+        started = true;
+      }
+      line({ message: { role: 'assistant', content: delta }, done: false });
+    }
+    if (!started) res.writeHead(200, { 'Cache-Control': 'no-store', 'Content-Type': 'application/x-ndjson; charset=utf-8' });
+    line({ message: { role: 'assistant', content: '' }, done: true });
+    res.end();
+  } catch (e) {
+    const error = `${chosen.provider} error: ${String(e.message || e).slice(0, 300)}`;
+    if (!started) return send(res, 502, JSON.stringify({ error }), { 'Content-Type': 'application/json' });
+    line({ error, done: true });
+    res.end();
+  }
+}
+
+/* POST /api/ai/scores { title, year, type } — Rotten Tomatoes scores found by the
+   provider's web search; null when nothing grounded was found. */
+async function handleScores(res, body, chosen) {
+  const json = (status, obj) => send(res, status, JSON.stringify(obj), { 'Content-Type': 'application/json' });
+  if (!chosen || chosen.provider === 'ollama')
+    return json(501, { ok: false, error: 'Scores need an Anthropic or OpenAI key in Settings' });
+  let item;
+  try { item = JSON.parse(body || '{}'); } catch { return json(400, { ok: false, error: 'bad JSON' }); }
+  const title = String(item.title || '').trim().slice(0, 200);
+  if (!title) return json(400, { ok: false, error: 'title required' });
+  try {
+    const scores = await ai.audienceScores({ ...chosen, title,
+      year: String(item.year || '').slice(0, 4), type: item.type === 'show' ? 'show' : 'movie' });
+    json(200, { ok: true, scores });
+  } catch (e) {
+    json(502, { ok: false, error: String(e.message || e).slice(0, 300) });
+  }
 }
 
 /* Atomic write of library/library.json — identical semantics to server.py:
@@ -409,6 +468,31 @@ function handle(staticRoot, dataRoot, runtime, req, res) {
       .catch(err => send(res, 500, JSON.stringify({ error: String(err.message || err) }), { 'Content-Type': 'application/json' }));
     return;
   }
+  if (req.method === 'POST' && pathname === '/api/runtime') {
+    let body = '';
+    req.on('data', c => { body += c; if (body.length > 64 * 1024) req.destroy(); });
+    req.on('end', async () => {
+      let timer;
+      try {
+        const { id } = JSON.parse(body || '{}');
+        if (typeof id !== 'string' || !/^[\w-]+$/.test(id)) throw new Error('invalid id');
+        const { library = [] } = JSON.parse(await fsp.readFile(
+          path.join(dataRoot, 'library', 'library.json'), 'utf8'));
+        const movie = library.find(item => item.id === id && item.type === 'movie');
+        if (!movie?.localPath) throw new Error('no local movie');
+        const info = await Promise.race([
+          media.probe(movie.localPath),
+          new Promise(resolve => { timer = setTimeout(() => resolve(null), 5000); })
+        ]);
+        const minutes = Math.round(info?.duration / 60);
+        send(res, 200, JSON.stringify(info?.ok && Number.isFinite(minutes) && minutes > 0
+          ? { ok: true, minutes } : { ok: false }), { 'Content-Type': 'application/json' });
+      } catch {
+        send(res, 200, JSON.stringify({ ok: false }), { 'Content-Type': 'application/json' });
+      } finally { clearTimeout(timer); }
+    });
+    return;
+  }
   // ---- AI subtitle generation (offline Whisper) ----
   if (req.method === 'POST' && pathname === '/api/subtitles/generate') {
     let body = '';
@@ -508,13 +592,19 @@ function handle(staticRoot, dataRoot, runtime, req, res) {
     req.on('data', c => { body += c; if (body.length > 64 * 1024) req.destroy(); });
     req.on('end', async () => {
       try {
-        const { id } = JSON.parse(body || '{}');
+        const { id, allowCloud } = JSON.parse(body || '{}');
         if (!/^[\w-]+$/.test(String(id || ''))) throw new Error('invalid id');
         if (await previews.reusePreview(dataRoot, id))
           return send(res, 200, JSON.stringify({ ok: true, ready: true, cached: true,
             preview: previews.previewKey(id) }), { 'Content-Type': 'application/json' });
         const file = await firstLocalFile(dataRoot, id);
         if (!file) return send(res, 404, JSON.stringify({ ok: false, error: 'no local file' }),
+          { 'Content-Type': 'application/json' });
+        // Seeking into an online-only Drive file pulls it over the network; only do
+        // that when the user opened the title, never for background/hover warming.
+        if (!allowCloud && (await drive.driveState([file]))[file] === 'online')
+          return send(res, 409, JSON.stringify({ ok: false, online: true,
+            error: 'streams from Google Drive; open the title or download it for a preview' }),
           { 'Content-Type': 'application/json' });
         await previews.buildPreview(dataRoot, id, file);
         send(res, 200, JSON.stringify({ ok: true, ready: true, preview: previews.previewKey(id) }), { 'Content-Type': 'application/json' });
@@ -568,7 +658,34 @@ function handle(staticRoot, dataRoot, runtime, req, res) {
   if (req.method === 'POST' && pathname === '/api/concierge') {
     let body = '';
     req.on('data', c => { body += c; if (body.length > 8 * 1024 * 1024) req.destroy(); });
-    req.on('end', () => ollamaConcierge(res, body));
+    req.on('end', () => {
+      // JSON and zero-temperature calls are background jobs (tags, titles, summaries)
+      let quick = false;
+      try { const p = JSON.parse(body || '{}'); quick = Boolean(p.format) || p.temperature === 0; } catch { /* bad JSON is reported below */ }
+      const chosen = runtime.ai?.resolve?.(quick ? 'quick' : 'chat');
+      return chosen && chosen.provider !== 'ollama' ? cloudConcierge(res, body, chosen) : ollamaConcierge(res, body);
+    });
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/voice/transcribe') {
+    const chunks = []; let size = 0;
+    req.on('data', c => { size += c.length; if (size > MAX_VOICE_BYTES) req.destroy(); else chunks.push(c); });
+    req.on('end', async () => {
+      const json = (status, obj) => send(res, status, JSON.stringify(obj), { 'Content-Type': 'application/json' });
+      try {
+        const text = await transcribe({ audio: Buffer.concat(chunks), mime: String(req.headers['content-type'] || ''),
+          openaiKey: runtime.ai?.openaiKey?.() || '', packsRoot: runtime.packsRoot, resourcesDir: runtime.resourcesDir });
+        json(200, { ok: true, text: String(text || '').trim().slice(0, 500) });
+      } catch (e) {
+        json(502, { ok: false, error: String(e.message || e).slice(0, 300) });
+      }
+    });
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/ai/scores') {
+    let body = '';
+    req.on('data', c => { body += c; if (body.length > 64 * 1024) req.destroy(); });
+    req.on('end', () => handleScores(res, body, runtime.ai?.resolve?.('quick')));
     return;
   }
   if (req.method === 'POST' && pathname === '/api/scan') {

@@ -8,6 +8,7 @@ import { render, removeFromContinueWatching } from './views.js';
 import { syncSuggestionScopeUi } from './concierge.js';
 import { focusFirst } from './nav.js';
 import { openScanFlow } from './scan.js';
+import { openCleanup } from './cleanup.js';
 import { loadPreviewManifest, startPreviewWorker } from './previews.js';
 import { THEMES, applyTheme } from './theme.js';
 
@@ -409,6 +410,17 @@ export function openAddModal(editId = null) {
         })).filter(ep => ep.title || ep.link || ep.localPath)
       })).filter(s => s.episodes.length);
     }
+    // keep fields the form doesn't edit (AI summary, scores, watched ticks, runtimes…)
+    if (item) {
+      const { seasons: _, ...extras } = item;
+      Object.assign(data, { ...extras, ...data });
+      const oldEps = new Map((item.seasons || []).flatMap(se => se.episodes || [])
+        .map(ep => [ep.tvmazeId || `${ep.season}/${ep.number}/${ep.title}`, ep]));
+      for (const se of data.seasons || []) se.episodes = se.episodes.map(ep => {
+        const old = oldEps.get(ep.tvmazeId || `${ep.season}/${ep.number}/${ep.title}`);
+        return old ? { ...old, ...ep } : ep;
+      });
+    }
     if (item) state.library = state.library.map(i => i.id === item.id ? data : i);
     else state.library.unshift(data);
 
@@ -453,7 +465,43 @@ export function openSettings() {
           </div>
           <div class="hint">Kinoir uses copies already installed on this Mac. Optional tools are
             kept outside the core app so updates remain small.</div></div>
-        <div class="field"><label>AI Concierge model (runs locally via Ollama)</label>
+        <div class="field"><label>AI provider</label>
+          <select id="f-ai-provider">
+            <option value="auto">Automatic: API first, local Ollama if no key</option>
+            <option value="anthropic">Anthropic (Claude)</option>
+            <option value="openai">OpenAI (GPT)</option>
+            <option value="ollama">Local only (Ollama)</option>
+          </select>
+          <div class="ai-provider-row">
+            <b>Anthropic</b>
+            <input id="f-anthropic-key" style="grid-column: 1 / -1" type="password" value="" placeholder="Paste an Anthropic API key" autocomplete="off">
+            <label><span class="hint">Chat model — Concierge and picker</span>
+              <select id="f-anthropic-model" aria-label="Anthropic chat model"></select></label>
+            <label><span class="hint">Quick model — tags, names, summaries, scores</span>
+              <select id="f-anthropicQuick-model" aria-label="Anthropic quick model"></select></label>
+            <div class="component-actions">
+              <span class="hint" id="anthropic-key-status">Checking encrypted key…</span>
+              <button type="button" class="pill-btn small" data-remove-ai-key="anthropic" hidden>Remove saved key</button>
+            </div>
+          </div>
+          <div class="ai-provider-row">
+            <b>OpenAI</b>
+            <input id="f-openai-key" style="grid-column: 1 / -1" type="password" value="" placeholder="Paste an OpenAI API key" autocomplete="off">
+            <label><span class="hint">Chat model — Concierge and picker</span>
+              <select id="f-openai-model" aria-label="OpenAI chat model"></select></label>
+            <label><span class="hint">Quick model — tags, names, summaries, scores</span>
+              <select id="f-openaiQuick-model" aria-label="OpenAI quick model"></select></label>
+            <div class="component-actions">
+              <span class="hint" id="openai-key-status">Checking encrypted key…</span>
+              <button type="button" class="pill-btn small" data-remove-ai-key="openai" hidden>Remove saved key</button>
+            </div>
+          </div>
+          <div class="hint" id="ai-active-status"></div>
+          <div class="hint">The provider powers the Concierge, tags, fixing messy file names during a scan,
+            title summaries, and Rotten Tomatoes scores (scores need an API key, since they use web search).
+            Keys are encrypted in macOS storage and never reach Kinoir Air devices.
+            API calls are billed to your account.</div></div>
+        <div class="field"><label>Local model (Ollama)</label>
           <select id="f-model">
             <option value="${esc(state.settings.model)}" selected>${esc(state.settings.model)}</option>
           </select>
@@ -493,9 +541,13 @@ export function openSettings() {
           </div>
           <div id="media-roots" class="media-roots"></div>
           <div class="hint">Drop movies/shows into the app's <b>Media/</b> folder, or add any
-            folder on your Mac. Scanning reads the names, matches TVMaze / Wikipedia, and adds
-            them — asking you to confirm anything it can't identify. Local paths stay out of
-            shared library.json.</div></div>
+            folder on your Mac, including a Google Drive folder. Press <b>Scan</b> after adding or
+            moving files: it reads the names, matches TVMaze / Wikipedia, adds new titles and
+            relinks moved ones — asking you to confirm anything it can't identify.</div></div>
+        <div class="field"><label>Library health</label>
+          <div class="component-actions">
+            <button type="button" class="pill-btn small" id="btn-cleanup">Find duplicates, wrong matches &amp; missing episodes</button>
+          </div></div>
         <div class="field"><label>Continue Watching</label>
           <div class="hero-actions">
             <button type="button" class="pill-btn danger" id="btn-clear-watch"
@@ -565,6 +617,19 @@ export function openSettings() {
       const stored = await window.kinoir.setBraveKey(braveKey);
       if (!stored?.ok) { toast(stored?.error || 'Could not save the Brave key'); return; }
       braveKeyConfigured = Boolean(stored.configured);
+    }
+    if (window.kinoir?.setAiSettings) {
+      for (const provider of ['anthropic', 'openai']) {
+        const key = $(`#f-${provider}-key`).value.trim();
+        if (!key) continue;
+        const stored = await window.kinoir.setAiKey(provider, key);
+        if (!stored?.ok) { toast(stored?.error || `Could not save the ${provider} key`); return; }
+      }
+      await window.kinoir.setAiSettings({
+        provider: $('#f-ai-provider').value,
+        models: Object.fromEntries(['anthropic', 'openai', 'anthropicQuick', 'openaiQuick']
+          .map(slot => [slot, $(`#f-${slot}-model`).value]))
+      });
     }
     state.settings = { ...state.settings, model: $('#f-model').value,
       theme: previewTheme,
@@ -668,6 +733,54 @@ export function openSettings() {
   });
   void refreshSecretStatus();
 
+  // ---- cloud AI providers ----
+  const fillModels = async (provider, models, hasKey) => {
+    const listed = hasKey ? (await window.kinoir.listAiModels(provider).catch(() => ({}))).models || [] : [];
+    const options = (current, same) => {
+      const ids = [...new Set([current, ...listed].filter(Boolean))];
+      const head = same ? `<option value="" ${current ? '' : 'selected'}>Same as chat model</option>` : '';
+      return head + (ids.length || same
+        ? ids.map(id => `<option value="${esc(id)}" ${id === current ? 'selected' : ''}>${esc(id)}</option>`).join('')
+        : '<option value="">Add a key to choose a model</option>');
+    };
+    $(`#f-${provider}-model`).innerHTML = options(models[provider], false);
+    $(`#f-${provider}Quick-model`).innerHTML = options(models[`${provider}Quick`], true);
+  };
+  const refreshAi = async () => {
+    if (!window.kinoir?.getAiSettings) {
+      $('#ai-active-status').textContent = 'API providers need the desktop app; this window uses local Ollama.';
+      $$('.ai-provider-row, #f-ai-provider').forEach(el => { el.hidden = true; });
+      return;
+    }
+    const ai = await window.kinoir.getAiSettings();
+    $('#f-ai-provider').value = ai.provider;
+    for (const provider of ['anthropic', 'openai']) {
+      $(`#${provider}-key-status`).textContent = ai.keys[provider] ? 'Encrypted key saved' : 'No key saved';
+      $(`[data-remove-ai-key="${provider}"]`).hidden = !ai.keys[provider];
+      await fillModels(provider, ai.models, ai.keys[provider]);
+    }
+    const names = { anthropic: 'Anthropic', openai: 'OpenAI', ollama: 'local Ollama' };
+    $('#ai-active-status').textContent = `Currently using ${names[ai.active]}.`;
+  };
+  // save a pasted key right away so its model list can load before Save
+  for (const provider of ['anthropic', 'openai']) {
+    $(`#f-${provider}-key`).addEventListener('change', async e => {
+      const key = e.target.value.trim();
+      if (!key || !window.kinoir?.setAiKey) return;
+      const stored = await window.kinoir.setAiKey(provider, key);
+      if (!stored?.ok) { toast(stored?.error || 'Could not save the key'); return; }
+      e.target.value = '';
+      await refreshAi();
+    });
+  }
+  $$('[data-remove-ai-key]').forEach(button => button.addEventListener('click', async () => {
+    const result = await window.kinoir?.setAiKey?.(button.dataset.removeAiKey, '');
+    if (!result?.ok) { toast(result?.error || 'Could not remove the key'); return; }
+    await refreshAi();
+    toast('Saved key removed');
+  }));
+  void refreshAi();
+
   $('#btn-folder-reload').addEventListener('click', async () => {
     if (await loadFromFolder(false)) closeModal();
   });
@@ -720,9 +833,17 @@ export function openSettings() {
   const renderRoots = () => {
     const box = $('#media-roots');
     const roots = state.settings.mediaRoots || [];
+    const drive = r => r.match(/\/Library\/CloudStorage\/GoogleDrive-[^/]+\/(.+)$/)?.[1];
+    // how many titles currently play from inside a folder
+    const linked = r => state.library.filter(i => [i.localPath, ...(i.seasons || [])
+      .flatMap(se => (se.episodes || []).map(ep => ep.localPath))].some(p => p?.startsWith(r + '/'))).length;
     box.innerHTML = `<div class="root-chip default">📁 Media/ (in the app)</div>` +
-      roots.map((r, i) => `<div class="root-chip">📁 ${esc(r)}
-        <button type="button" class="root-x" data-remove-root="${i}" title="Remove">✕</button></div>`).join('');
+      roots.map((r, i) => `<div class="root-chip ${drive(r) ? 'drive' : ''}" title="${esc(r)}">${drive(r)
+        ? `☁ Google Drive › ${esc(drive(r).replace(/\//g, ' › '))} <span class="root-meta">connected · ${linked(r)} titles</span>`
+        : `📁 ${esc(r)}`}
+        <button type="button" class="root-x" data-remove-root="${i}" title="Remove">✕</button></div>`).join('') +
+      (roots.some(drive) ? '' : `<div class="root-chip default">☁ Google Drive isn't added yet — press ＋ Add folder
+        and choose Google Drive › My Drive › your movies folder.</div>`);
   };
   renderRoots();
   $('#media-roots').addEventListener('click', e => {
@@ -744,6 +865,7 @@ export function openSettings() {
     }
   });
   $('#btn-scan').addEventListener('click', () => openScanFlow());
+  $('#btn-cleanup').addEventListener('click', () => openCleanup());
 
   // populate the model picker with whatever Ollama models are installed
   (async () => {

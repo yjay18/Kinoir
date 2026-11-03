@@ -12,6 +12,36 @@ pop.className = 'glass';
 pop.hidden = true;
 document.body.appendChild(pop);
 let popCardId = null, popShowTimer = null, popHideTimer = null;
+let popRevision = 0;
+let popSourceCard = null;
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const previewsEnabled = () => !state.settings.reduceEffects &&
+  !document.body.classList.contains('reduce-effects') && !reducedMotion.matches;
+
+function stopTeaser() {
+  const teaser = $('.pop-teaser', pop);
+  if (teaser) { teaser.pause(); teaser.removeAttribute('src'); teaser.load(); teaser.remove(); }
+}
+
+function attachTeaser(item, revision) {
+  if (revision !== popRevision || pop.hidden || !previewsEnabled() || $('.pop-teaser', pop)) return;
+  if (!hasPreview(item.id)) {
+    requestPreview(item, { opportunistic: true }).then(ok => { if (ok) attachTeaser(item, revision); });
+    return;
+  }
+  const teaser = document.createElement('video');
+  teaser.className = 'pop-teaser';
+  teaser.src = previewUrl(item.id);
+  teaser.autoplay = teaser.loop = teaser.playsInline = teaser.muted = true;
+  teaser.setAttribute('data-preview-reveal', '');
+  teaser.addEventListener('error', () => {
+    if (revision !== popRevision) return;
+    invalidatePreview(item.id);
+    stopTeaser();
+    requestPreview(item, { opportunistic: true }).then(ok => { if (ok) attachTeaser(item, revision); });
+  }, { once: true });
+  $('.pop-cover', pop).appendChild(teaser);
+}
 
 function popEpisodeList(item) {
   if (item.type !== 'show') return '';
@@ -26,7 +56,7 @@ function popEpisodeList(item) {
     })));
   if (!eps.length) return '';
   return `<div class="pop-eps">${eps.map(e =>
-    `<button class="pop-ep" data-pop-ep data-s="${e.si}" data-e="${e.ei}">
+    `<button class="pop-ep focusable" data-pop-ep data-s="${e.si}" data-e="${e.ei}">
       <span class="pop-ep-num">${e.label}</span>${esc(e.title)}
       ${e.airdate ? `<span class="pop-ep-date">${esc(formatDate(e.airdate))}</span>` : ''}</button>`).join('')}</div>`;
 }
@@ -36,47 +66,39 @@ function showPop(card) {
   const id = card.dataset.open;
   const item = state.library.find(i => i.id === id);
   if (!item) return;
+  if (popCardId === id && !pop.hidden) return;
+  const revision = ++popRevision;
+  stopTeaser();
   popCardId = id;
+  popSourceCard = card;
   const src = coverSrc(item);
   const resume = state.watchLog.some(w => w.itemId === id);
   pop.innerHTML = `
     <div class="pop-cover" style="background:${gradientFor(item.title)}">
       ${src ? `<img src="${esc(src)}" alt="" data-remove-on-error>` : ''}
       <div class="cover-fallback">${esc((item.title || '?')[0].toUpperCase())}</div>
-      ${!state.settings.reduceEffects && hasPreview(id) ? `<video class="pop-teaser" src="${previewUrl(id)}"
-        autoplay loop playsinline data-preview-reveal></video>` : ''}
     </div>
     <div class="pop-body">
       <div class="pop-title">${esc(item.title)}</div>
       ${item.subtitle ? `<div class="pop-sub">${esc(item.subtitle)}</div>` : ''}
       <div class="pop-actions">
-        <button class="pill-btn accent small" data-pop-play>${resume ? 'Resume' : 'Play'}</button>
-        <button class="pill-btn small" data-pop-details>Details</button>
+        <button class="pill-btn accent small focusable" data-pop-play>${resume ? 'Resume' : 'Play'}</button>
+        <button class="pill-btn small focusable" data-pop-details>Details</button>
       </div>
       ${popEpisodeList(item)}
     </div>`;
   const r = card.getBoundingClientRect();
-  const w = 320;
+  const w = Math.min(320, innerWidth - 24);
   pop.style.width = w + 'px';
+  pop.style.maxHeight = Math.max(120, innerHeight - 24) + 'px';
   pop.style.left = Math.max(12, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 12)) + 'px';
-  pop.style.top = Math.max(84, r.top - 46) + 'px';
+  pop.style.visibility = 'hidden';
   pop.hidden = false;
-  const teaser = $('.pop-teaser', pop);
-  if (teaser) teaser.addEventListener('error', () => {
-    invalidatePreview(id);
-    teaser.remove();
-    requestPreview(item, { opportunistic: true }).then(ok => {
-      if (ok && popCardId === id && card.isConnected) showPop(card);
-    });
-  }, { once: true });
-  else if (!state.settings.reduceEffects) requestPreview(item, { opportunistic: true }).then(ok => {
-    if (ok && popCardId === id && card.isConnected) showPop(card);
-  });
-  requestAnimationFrame(() => {           // keep it on screen
-    const pr = pop.getBoundingClientRect();
-    if (pr.bottom > innerHeight - 12)
-      pop.style.top = Math.max(84, innerHeight - 12 - pr.height) + 'px';
-  });
+  pop.inert = false;
+  // Measure before revealing so the first frame is already inside the viewport.
+  pop.style.top = Math.max(12, Math.min(Math.max(84, r.top - 46), innerHeight - 12 - pop.offsetHeight)) + 'px';
+  pop.style.visibility = '';
+  if (previewsEnabled()) attachTeaser(item, revision);
 }
 
 export function hidePop() {
@@ -84,16 +106,27 @@ export function hidePop() {
   clearTimeout(popHideTimer);
   popShowTimer = null;
   popHideTimer = null;
-  const teaser = $('.pop-teaser', pop);
-  if (teaser) { teaser.pause(); teaser.removeAttribute('src'); }
-  pop.replaceChildren();
+  if (pop.hidden) return;            // scroll calls this every frame; nothing left to undo
+  ++popRevision;
+  $('.pop-teaser', pop)?.pause();
   pop.hidden = true;
+  pop.inert = true;
   popCardId = null;
 }
 
+pop.addEventListener('transitionend', event => {
+  if (event.target === pop && event.propertyName === 'display' && pop.hidden) {
+    stopTeaser();
+    pop.replaceChildren();
+  }
+});
+reducedMotion.addEventListener('change', () => { if (reducedMotion.matches) stopTeaser(); });
+new MutationObserver(() => { if (!previewsEnabled()) stopTeaser(); })
+  .observe(document.body, { attributes: true, attributeFilter: ['class'] });
+
 $('#view').addEventListener('mouseover', e => {
   const card = e.target.closest('.card[data-open]');
-  if (!card) return;
+  if (!card || (e.relatedTarget && card.contains(e.relatedTarget))) return;
   clearTimeout(popHideTimer);
   if (card.dataset.open === popCardId && !pop.hidden) return;
   clearTimeout(popShowTimer);
@@ -107,7 +140,18 @@ $('#view').addEventListener('mouseout', e => {
   popHideTimer = setTimeout(hidePop, 200);
 });
 pop.addEventListener('mouseenter', () => clearTimeout(popHideTimer));
-pop.addEventListener('mouseleave', () => { popHideTimer = setTimeout(hidePop, 200); });
+pop.addEventListener('mouseleave', () => { if (!pop.contains(document.activeElement)) popHideTimer = setTimeout(hidePop, 200); });
+pop.addEventListener('focusin', () => clearTimeout(popHideTimer));
+pop.addEventListener('focusout', e => { if (!pop.contains(e.relatedTarget)) popHideTimer = setTimeout(hidePop, 200); });
+$('#view').addEventListener('pointerdown', e => {
+  if (e.target.closest('[data-scroll]')) hidePop();
+}, { passive: true });
+pop.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  e.stopPropagation();
+  hidePop();
+  if (popSourceCard?.isConnected) popSourceCard.focus({ preventScroll: true });
+});
 pop.addEventListener('click', e => {
   const id = popCardId;
   if (!id) return;
@@ -117,5 +161,7 @@ pop.addEventListener('click', e => {
   else if (ep) { hidePop(); playEpisode(id, +ep.dataset.s, +ep.dataset.e); }
 });
 window.addEventListener('scroll', hidePop, { passive: true });
+$('#view').addEventListener('scroll', hidePop, { capture: true, passive: true });
+window.addEventListener('resize', hidePop, { passive: true });
 window.addEventListener('blur', hidePop);
 document.addEventListener('visibilitychange', () => { if (document.hidden) hidePop(); });

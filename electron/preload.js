@@ -18,8 +18,22 @@ const kinoir = {
   getSecretStatus: () => ipcRenderer.invoke('get-secret-status'),
   setBraveKey: (key) => ipcRenderer.invoke('set-brave-key', key),
   searchBrave: (query) => ipcRenderer.invoke('brave-search', query),
+  getAiSettings: () => ipcRenderer.invoke('get-ai-settings'),
+  setAiSettings: (settings) => ipcRenderer.invoke('set-ai-settings', settings),
+  setAiKey: (provider, key) => ipcRenderer.invoke('set-ai-key', { provider, key }),
+  listAiModels: (provider) => ipcRenderer.invoke('list-ai-models', provider),
   checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
-  openReleasePage: (url) => ipcRenderer.invoke('open-release-page', url)
+  openReleasePage: (url) => ipcRenderer.invoke('open-release-page', url),
+  driveState: (paths) => ipcRenderer.invoke('drive-state', paths),
+  driveDownload: (paths) => ipcRenderer.invoke('drive-download', paths),
+  driveCancel: (paths) => ipcRenderer.invoke('drive-cancel', paths),
+  driveDownloads: () => ipcRenderer.invoke('drive-downloads'),
+  driveResolve: (ids) => ipcRenderer.invoke('drive-resolve', ids),
+  onDriveProgress: (fn) => {
+    const listener = (_event, job) => fn(job);
+    ipcRenderer.on('drive-progress', listener);
+    return () => ipcRenderer.removeListener('drive-progress', listener);
+  }
 };
 
 contextBridge.exposeInMainWorld('kinoir', kinoir);

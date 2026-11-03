@@ -1,0 +1,23 @@
+/* Google Drive stream hint and in-place download progress (js/download.js). */
+
+.drive-dl { display: inline-flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }
+.drive-dl[hidden] { display: none; }
+.drive-hint { color: var(--text-dim); font-size: 0.82rem; line-height: 1.5; }
+.drive-error { color: var(--danger); font-size: 0.85rem; }
+.drive-done { color: var(--success); background: rgb(var(--success-rgb) / .18); border-color: rgb(var(--success-rgb) / .5); }
+
+.drive-progress { display: inline-flex; flex-direction: column; gap: 6px; width: 220px; max-width: 100%; min-width: 0; }
+.drive-bar {
+  position: relative; display: block; height: 5px; overflow: hidden;
+  border-radius: 999px; background: var(--control-bg); border: 1px solid var(--stroke);
+}
+/* scaleX keeps the fill on the compositor; events arrive ~4x a second. */
+.drive-fill {
+  position: absolute; inset: 0; transform-origin: left center;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: transform var(--dur-med) linear;
+}
+.drive-label { color: var(--text-dim); font-size: 0.8rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; line-height: 1.5; }
+
+@media (prefers-reduced-motion: reduce) { .drive-fill { transition: none; } }
+body.reduce-effects .drive-fill { transition: none; }

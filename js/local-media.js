@@ -99,5 +99,6 @@ export function startLocalAvailabilityMonitor() {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) void refreshLocalAvailability({ force: true });
   });
-  setInterval(() => void refreshLocalAvailability({ force: true }), 30 * 1000);
+  // visibilitychange above refreshes on return, so a hidden window needn't poll.
+  setInterval(() => { if (!document.hidden) void refreshLocalAvailability({ force: true }); }, 30 * 1000);
 }

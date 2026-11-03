@@ -58,7 +58,7 @@ export function coverHtml(item) {
   const localLabel = item.type === 'show' ? 'Local episodes available' : 'Downloaded locally';
   const hasDrive = hasDriveSource(item);
   return `<div class="cover" style="background:${gradientFor(item.title)}">
-    ${src ? `<img src="${esc(src)}" alt="" loading="lazy" data-remove-on-error>` : ''}
+    ${src ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" data-remove-on-error>` : ''}
     <div class="cover-fallback">${esc((item.title || '?')[0].toUpperCase())}</div>
     <span class="type-tag">${item.type === 'show' ? 'SERIES' : 'FILM'}</span>
     ${item.watched ? '<span class="watched-tag" title="Watched">✓</span>' : ''}

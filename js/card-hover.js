@@ -6,6 +6,7 @@
 const DWELL_MS = 400;
 
 let hoveredCard = null;
+let pendingCard = null;
 let dwellTimer = null;
 let lastMoveX = -1;
 let lastMoveY = -1;
@@ -13,6 +14,8 @@ let lastMoveY = -1;
 function clearHover() {
   clearTimeout(dwellTimer);
   dwellTimer = null;
+  pendingCard?.classList.remove('card-hover-ready');
+  pendingCard = null;
   if (hoveredCard) {
     hoveredCard.classList.remove('card-hovered');
     hoveredCard = null;
@@ -22,9 +25,13 @@ function clearHover() {
 
 function startDwell(card, x, y) {
   clearTimeout(dwellTimer);
+  if (pendingCard !== card) pendingCard?.classList.remove('card-hover-ready');
+  pendingCard = card;
+  card.classList.add('card-hover-ready');
   lastMoveX = x;
   lastMoveY = y;
   dwellTimer = setTimeout(() => {
+    if (!card.isConnected) { clearHover(); return; }
     if (hoveredCard !== card) {
       if (hoveredCard) hoveredCard.classList.remove('card-hovered');
       hoveredCard = card;
@@ -59,8 +66,14 @@ view.addEventListener('mousemove', e => {
 }, { passive: true });
 
 view.addEventListener('mouseleave', clearHover, { passive: true });
+view.addEventListener('pointerdown', e => {
+  if (e.target.closest('[data-scroll]')) clearHover();
+}, { passive: true });
 
 // Any scroll immediately kills the hover state
 window.addEventListener('scroll', clearHover, { passive: true });
 // Also catch horizontal row scrolls
 view.addEventListener('scroll', clearHover, { capture: true, passive: true });
+
+window.addEventListener('blur', clearHover);
+document.addEventListener('visibilitychange', () => { if (document.hidden) clearHover(); });

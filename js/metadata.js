@@ -44,6 +44,7 @@ export async function tvmazeEpisodes(showId) {
       number: e.number || '',
       title: e.name || `Episode ${e.number}`,
       airdate: e.airdate || '',
+      runtime: e.runtime || null,
       subtitle: stripTags(e.summary)
     });
   }
@@ -54,7 +55,9 @@ export async function tvmazeEpisodes(showId) {
 export async function wikiSummary(title) {
   const sum = await fetch('https://en.wikipedia.org/api/rest_v1/page/summary/' +
     encodeURIComponent(title)).then(r => r.json());
-  return { title: sum.title, summary: sum.extract || '',
+  // Display title drops Wikipedia's "(2025 film)" disambiguation; wikiTitle keeps it.
+  const clean = String(sum.title || '').replace(/\s*\([^)]*\b(film|movie|tv series|series|miniseries)\b[^)]*\)\s*$/i, '').trim();
+  return { title: clean, summary: sum.extract || '',
     image: sum.thumbnail?.source || '', genres: null, wikiTitle: sum.title };
 }
 

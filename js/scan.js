@@ -10,6 +10,7 @@ import { isPlayable } from './taxonomy.js';
 import { gradientFor } from './covers.js';
 import { render } from './views.js';
 import { findLibraryTitleMatch } from './titlematch.js';
+import { llmComplete } from './ai.js';
 
 const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 // strip Wikipedia disambiguation, e.g. "Interstellar (film)" -> "Interstellar"
@@ -18,36 +19,15 @@ const cleanWiki = t => String(t || '')
 
 let scanState = null;
 
-/* ---- local-model helpers (clean a title out of a messy filename) ---- */
-async function llmComplete(prompt) {
-  try {
-    const res = await fetch('/api/concierge', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: state.settings.model || 'llama3.2', temperature: 0,
-        messages: [{ role: 'user', content: prompt }] })
-    });
-    if (!res.ok || !res.body) return '';
-    const reader = res.body.getReader(); const dec = new TextDecoder();
-    let buf = '', out = '';
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let nl;
-      while ((nl = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
-        if (!line) continue;
-        try { const o = JSON.parse(line); out += o.message?.content || ''; if (o.done) return out.trim(); } catch { /* skip */ }
-      }
-    }
-    return out.trim();
-  } catch { return ''; }
-}
-
-async function llmTitle(rawName, kind) {
+/* Fix a messy name with the model: it sees the folder too, since files like
+   "Alienromulus/movie.mkv" only make sense together. */
+async function llmTitle(cand, kind) {
+  const folder = String(cand.path || '').split(/[\\/]/).slice(-3, -1).join('/');
   const t = await llmComplete(
-    `Extract the ${kind === 'movie' ? 'movie' : 'TV show'} name from this media filename. ` +
-    `Reply with ONLY the name — no year, no season/episode, no quality tags, no punctuation, nothing else.\n\nFilename: "${rawName}"`);
+    `Identify the official ${kind === 'movie' ? 'movie' : 'TV show'} title for this media file. ` +
+    'Names may be misspelled, abbreviated or run together (e.g. "Alienromulus" is "Alien: Romulus"). ' +
+    `Reply with ONLY the title — no year, no season/episode, no quality tags, nothing else.\n\n` +
+    `Filename: "${cand.rawName}"${folder ? `\nFolders: "${folder}"` : ''}`);
   return t.replace(/^["'\s]+|["'\s]+$/g, '').split('\n')[0].slice(0, 80).trim();
 }
 
@@ -56,7 +36,7 @@ async function enrichMovie(cand) {
   const q = cand.year ? `${cand.title} ${cand.year} film` : `${cand.title} film`;
   let info = await withTimeout(wikiLookup(q), 6000).catch(() => null);
   if (!info || !info.summary) {
-    const t = await llmTitle(cand.rawName, 'movie');
+    const t = await llmTitle(cand, 'movie');
     if (t && norm(t) !== norm(cand.title)) {
       cand.title = t;
       info = await withTimeout(wikiLookup(`${t} film`), 6000).catch(() => null);
@@ -68,7 +48,7 @@ async function enrichMovie(cand) {
 async function enrichShow(cand) {
   let info = (await withTimeout(searchTVMaze(cand.show), 6000).catch(() => []))[0];
   if (!info) {
-    const t = await llmTitle(cand.rawName, 'show');
+    const t = await llmTitle(cand.episodes?.[0] || cand, 'show');   // groups carry no filename
     if (t && norm(t) !== norm(cand.show)) {
       cand.show = t;
       info = (await withTimeout(searchTVMaze(t), 6000).catch(() => []))[0];
@@ -201,7 +181,7 @@ function seasonsFromTvmaze(seasons) {
     name: s.name,
     episodes: s.episodes.map(ep => ({
       tvmazeId: ep.tvmazeId, season: ep.season, number: ep.number,
-      title: ep.title, airdate: ep.airdate, subtitle: ep.subtitle, link: '', localPath: ''
+      title: ep.title, airdate: ep.airdate, subtitle: ep.subtitle, runtime: ep.runtime || null, link: '', localPath: ''
     }))
   }));
 }

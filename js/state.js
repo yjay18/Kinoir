@@ -34,7 +34,8 @@ export const state = {
       alwaysPip: false,
       reduceEffects: false,
       theme: 'graphite',
-      mediaRoots: []
+      mediaRoots: [],
+      spoilerMode: 'strict'
     },
     store.get('settings', {})),
   view: { name: 'home' },
@@ -91,13 +92,24 @@ async function saveLibraryToDisk() {
   }
 }
 
-export function saveLibrary() {
-  store.set('library', state.library);
-  state.conciergeContext = null;                  // invalidate cached Concierge snapshot
-  if (isAirClient) return;                        // Air viewers never write the Mac's disk
+// Both writes serialise the whole library, so bursts of edits (episode ticks,
+// chat actions, background metadata) share one write after they settle.
+function flushLibrary() {
   clearTimeout(diskSaveTimer);
-  diskSaveTimer = setTimeout(saveLibraryToDisk, 300);
+  diskSaveTimer = null;
+  store.set('library', state.library);
+  if (!isAirClient) void saveLibraryToDisk();     // Air viewers never write the Mac's disk
 }
+
+export function saveLibrary() {
+  state.conciergeContext = null;                  // invalidate cached Concierge snapshot
+  clearTimeout(diskSaveTimer);
+  diskSaveTimer = setTimeout(flushLibrary, 300);
+}
+
+// Never lose a pending edit on close/reload: localStorage is written synchronously
+// here, and boot re-saves it to library.json.
+addEventListener('pagehide', () => { if (diskSaveTimer) store.set('library', state.library); });
 
 export const saveSettings = () => store.set('settings', state.settings);
 

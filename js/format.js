@@ -20,3 +20,10 @@ export function formatShowDates(item) {
 export function episodeMeta(ep) {
   return [ep.airdate && formatDate(ep.airdate), ep.subtitle].filter(Boolean).join(' · ');
 }
+
+// "S27 · E4" from the episode's own numbers: list positions drift when seasons have gaps or Specials.
+export function episodeCode(item, s, e, sep = ' · ') {
+  const ep = item?.seasons?.[s]?.episodes?.[e];
+  const num = (v, fallback) => (v === '' || v == null || !Number.isFinite(+v) ? fallback : +v);
+  return `S${num(ep?.season, s + 1)}${sep}E${num(ep?.number, e + 1)}`;
+}
