@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const {
@@ -11,8 +12,28 @@ const {
   sameOrigin,
   sanitizeLibrary,
   saveLibrary,
+  startServer,
   trustedHost
 } = require('../electron/server');
+
+test('server skips ports occupied on IPv4 loopback', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kinoir-server-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, 'index.html'), 'Kinoir server fixture');
+  const occupied = http.createServer((req, res) => res.end('Other server'));
+  await new Promise((resolve, reject) => {
+    occupied.once('error', reject);
+    occupied.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise(resolve => occupied.close(resolve)));
+  const preferredPort = occupied.address().port;
+  const { server, port } = await startServer(root, preferredPort);
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  assert.notEqual(port, preferredPort);
+  const response = await fetch(`http://127.0.0.1:${port}/`);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), 'Kinoir server fixture');
+});
 
 test('loopback detection accepts local addresses only', () => {
   assert.equal(isLoopbackAddress('127.0.0.1'), true);

@@ -727,19 +727,33 @@ function startServer(staticRoot, preferredPort = 4174, dataRoot = staticRoot, ru
     let port = preferredPort;
     const maxPort = preferredPort + 25;
     let settled = false;
-    server.on('error', err => {
+    const onError = err => {
       if (err.code === 'EADDRINUSE' && port < maxPort) {
         port += 1;
-        server.listen(port, '0.0.0.0');
+        listen();
       } else if (!settled) {
         settled = true;
         reject(err);
       }
-    });
-    server.listen(port, '0.0.0.0', () => {
+    };
+    function listen() {
+      // macOS can allow a wildcard bind even when another server owns loopback.
+      // shortcut: a process grabbing loopback between probe close and listen still wins; re-check after listen if it ever bites.
+      const probe = net.createServer();
+      probe.once('error', onError);
+      probe.listen(port, '127.0.0.1', () => {
+        probe.close(err => {
+          if (err) return onError(err);
+          server.listen(port, '0.0.0.0');
+        });
+      });
+    }
+    server.on('error', onError);
+    server.once('listening', () => {
       settled = true;
       resolve({ server, port });
     });
+    listen();
   });
 }
 
