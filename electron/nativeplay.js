@@ -2,7 +2,9 @@
    user's installed IINA instead of making the core application carry a second app. */
 
 const { spawn } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 function firstExisting(paths) {
@@ -33,8 +35,13 @@ function playNative(filePath, resourcesDir, packsRoot, title, playlist, pip) {
   if (!filePath || !fs.existsSync(filePath)) throw new Error('file not found');
   const player = resolvePlayer(resourcesDir, packsRoot);
   if (!player) throw new Error('IINA is not installed');
-  const appPath = player.bin.replace('/Contents/MacOS/iina-cli', '');
-  launch('open', ['-a', appPath, filePath]);
+  const files = [filePath, ...(Array.isArray(playlist) ? playlist.filter(p => p && fs.existsSync(p)) : [])];
+  if (pip) {
+    launch(player.bin, ['--no-stdin', '--pip', ...(title ? [`--mpv-force-media-title=${title}`] : []), ...files]);
+  } else {
+    const appPath = player.bin.replace('/Contents/MacOS/iina-cli', '');
+    launch('open', ['-a', appPath, ...files]);
+  }
   return player.kind;
 }
 
@@ -44,4 +51,20 @@ function openExternal(filePath, resourcesDir = process.resourcesPath, packsRoot)
   return playNative(filePath, resourcesDir, packsRoot);
 }
 
-module.exports = { resolvePlayer, playNative, openExternal };
+// mpv/IINA "watch later" file text -> resume seconds, or null.
+function parseWatchLater(text) {
+  const m = String(text || '').match(/^start=([\d.]+)/m);
+  const pos = m ? Number(m[1]) : NaN;
+  return Number.isFinite(pos) && pos > 0 ? pos : null;
+}
+
+// Where IINA left off in a file: it keeps one small text file per video, named by
+// the MD5 of the path. Missing file = never paused mid-way, or played to the end.
+function watchLaterPosition(filePath, home = os.homedir()) {
+  const name = crypto.createHash('md5').update(filePath).digest('hex').toUpperCase();
+  const dir = path.join(home, 'Library', 'Application Support', 'com.colliderli.iina', 'watch_later');
+  try { return parseWatchLater(fs.readFileSync(path.join(dir, name), 'utf8')); }
+  catch { return null; }
+}
+
+module.exports = { resolvePlayer, playNative, openExternal, parseWatchLater, watchLaterPosition };

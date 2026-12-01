@@ -2,6 +2,7 @@
    The server decides which provider runs (API key first, else Ollama). */
 
 import { state, saveLibrary, isAirClient } from './state.js';
+import { generateOllamaTags } from './taxonomy.js';
 
 /* Stream a chat through /api/concierge (Ollama-style NDJSON), calling onToken per
    text delta. `messages` are {role: 'system'|'user'|'assistant', content}. Throws
@@ -102,6 +103,11 @@ export async function enrichDetail(item) {
     if (s) { item.aiSummary = s; saveLibrary(); }
     return Boolean(s);
   }));
+  if (!item.ollamaTags?.length) {
+    void generateOllamaTags(item).then(tags => {
+      if (tags?.length) { item.ollamaTags = tags; saveLibrary(); }
+    });
+  }
   if (!item.rt || Date.now() - (item.rt.checked || 0) > SCORE_TTL) jobs.push(refreshScores(item));
   return (await Promise.all(jobs)).some(Boolean);
 }

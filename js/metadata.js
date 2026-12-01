@@ -1,5 +1,6 @@
 /* ================= Web lookup (free — TVMaze + Wikipedia, optional Brave) ================= */
 import { state } from './state.js';
+import { wikiGenres, wikiPoster } from './wikimeta.js';
 
 export const stripTags = s => String(s || '').replace(/<[^>]+>/g, '').trim();
 
@@ -58,7 +59,7 @@ export async function wikiSummary(title) {
   // Display title drops Wikipedia's "(2025 film)" disambiguation; wikiTitle keeps it.
   const clean = String(sum.title || '').replace(/\s*\([^)]*\b(film|movie|tv series|series|miniseries)\b[^)]*\)\s*$/i, '').trim();
   return { title: clean, summary: sum.extract || '',
-    image: sum.thumbnail?.source || '', genres: null, wikiTitle: sum.title };
+    image: wikiPoster(sum), genres: wikiGenres(sum.description, sum.extract), wikiTitle: sum.title };
 }
 
 export async function wikiLookup(q) {

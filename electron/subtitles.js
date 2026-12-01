@@ -10,7 +10,7 @@ const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
 
-const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
+const ffmpegPath = () => process.env.FFMPEG_PATH || 'ffmpeg';
 const MODEL_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin';
 const MODEL_SHA256 = '60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe';
 
@@ -118,16 +118,19 @@ function generate(packsRoot, resourcesDir, key, videoPath) {
     // 1. rip audio -> 16 kHz mono wav (what whisper.cpp expects)
     job.state = 'extracting-audio'; job.pct = 0;
     const wav = path.join(await fsp.mkdtemp(path.join(os.tmpdir(), 'kinoir-sub-')), 'audio.wav');
-    await run(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-i', videoPath,
-      '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-y', wav]);
-
-    // 2. transcribe -> .vtt next to the video (IINA/mpv auto-load it)
-    job.state = 'transcribing'; job.pct = 0;
     const outBase = videoPath.replace(/\.[^.]+$/, '');
-    await run(whisper, ['-m', model, '-f', wav, '-l', 'auto', '-ovtt', '-of', outBase, '-pp'],
-      line => { const m = line.match(/progress\s*=\s*(\d+)%/); if (m) job.pct = +m[1]; });
+    try {
+      await run(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', '-i', videoPath,
+        '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-y', wav]);
 
-    await fsp.rm(path.dirname(wav), { recursive: true, force: true });
+      // 2. transcribe -> .vtt next to the video (IINA/mpv auto-load it)
+      job.state = 'transcribing'; job.pct = 0;
+      await run(whisper, ['-m', model, '-f', wav, '-l', 'auto', '-ovtt', '-of', outBase, '-pp'],
+        line => { const m = line.match(/progress\s*=\s*(\d+)%/); if (m) job.pct = +m[1]; });
+    } finally {
+      await fsp.rm(path.dirname(wav), { recursive: true, force: true }).catch(() => {});
+    }
+
     job.outPath = outBase + '.vtt';
     job.state = 'done'; job.pct = 100;
   })().catch(e => {
@@ -146,9 +149,21 @@ async function sidecarVtt(videoPath) {
   if (side.endsWith('.vtt')) return side;
   if (vttCache.has(side) && fs.existsSync(vttCache.get(side))) return vttCache.get(side);
   const out = path.join(await fsp.mkdtemp(path.join(os.tmpdir(), 'kinoir-vtt-')), 'sub.vtt');
-  await run(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-i', side, '-y', out]);
+  try {
+    await run(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', '-i', side, '-y', out]);
+  } catch (err) {
+    await fsp.rm(path.dirname(out), { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
   vttCache.set(side, out);
   return out;
 }
 
-module.exports = { generate, status, sidecarFor, sidecarVtt, resolveWhisper, resolveModelPath };
+function cleanup() {
+  for (const out of vttCache.values()) {
+    try { fs.rmSync(path.dirname(out), { recursive: true, force: true }); } catch { /* gone */ }
+  }
+  vttCache.clear();
+}
+
+module.exports = { generate, status, sidecarFor, sidecarVtt, cleanup, resolveWhisper, resolveModelPath };

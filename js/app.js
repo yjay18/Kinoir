@@ -17,6 +17,7 @@
 import { state, saveLibrary, saveSettings, isAirClient } from './state.js';
 import { $ } from './dom.js';
 import { render, playItem } from './views.js';
+import { syncNativePositions } from './progress.js';
 import { openAddModal, openSettings, openWelcome, loadFromFolder, importLibraryFile, closeModal } from './modals.js';
 import {
   toggleChat, refreshConciergeContext, setOutsideSuggestions,
@@ -72,8 +73,13 @@ window.addEventListener('blur', () => {
   document.body.classList.add('app-inactive');
   previewVideos().forEach(v => v.pause());
 });
+// Coming back from IINA: pick up where it left off so cards show fresh progress.
+const refreshNativePositions = () => syncNativePositions().then(changed => {
+  if (changed && ['home', 'detail'].includes(state.view.name)) render();
+});
 window.addEventListener('focus', () => {
   document.body.classList.remove('app-inactive');
+  void refreshNativePositions();
   previewVideos().forEach(v => v.play().catch(() => {}));
 });
 
@@ -170,6 +176,7 @@ if (cleaned.length !== state.library.length) { state.library = cleaned; saveLibr
 
 syncSuggestionScopeUi();
 render();
+void refreshNativePositions();
 startLocalAvailabilityMonitor();
 // Only the detail hero reads the manifest at render time (hover checks it live),
 // so don't rebuild every home row just because it arrived.

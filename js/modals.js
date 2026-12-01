@@ -10,6 +10,7 @@ import { focusFirst } from './nav.js';
 import { openScanFlow } from './scan.js';
 import { openCleanup } from './cleanup.js';
 import { loadPreviewManifest, startPreviewWorker } from './previews.js';
+import { scheduleLocalAvailabilityRefresh } from './local-media.js';
 import { THEMES, applyTheme } from './theme.js';
 
 let onModalClose = null;
@@ -58,9 +59,9 @@ export function openWelcome() {
 }
 
 /* ---------- Add / Edit ---------- */
-function epEditorHtml(ep = {}) {
+function epEditorHtml(ep = {}, seasonNum = '', epNum = '') {
   return `<div class="ep-editor" data-tvmaze-id="${esc(ep.tvmazeId || '')}"
-    data-season="${esc(ep.season ?? '')}" data-number="${esc(ep.number ?? '')}"
+    data-season="${esc(ep.season ?? seasonNum)}" data-number="${esc(ep.number ?? epNum)}"
     data-local-path="${esc(ep.localPath || '')}">
     <input placeholder="Episode title" class="f-ep-title" value="${esc(ep.title || '')}">
     <input type="date" class="f-ep-airdate" value="${esc(ep.airdate || '')}" title="Air date">
@@ -77,7 +78,7 @@ function seasonEditorHtml(season = {}, idx = 0) {
       <button type="button" class="icon-btn" data-remove-season title="Remove season">✕</button>
     </div>
     <div class="ep-editors">
-      ${(season.episodes?.length ? season.episodes : [{}]).map(epEditorHtml).join('')}
+      ${(season.episodes?.length ? season.episodes : [{}]).map((ep, ei) => epEditorHtml(ep, idx + 1, ei + 1)).join('')}
     </div>
     <button type="button" class="icon-btn" data-add-ep>＋ Episode</button>
   </div>`;
@@ -258,8 +259,11 @@ export function openAddModal(editId = null) {
       wrap.insertAdjacentHTML('beforeend', seasonEditorHtml({}, wrap.children.length));
     }
     if (e.target.closest('[data-add-ep]')) {
-      e.target.closest('.season-editor').querySelector('.ep-editors')
-        .insertAdjacentHTML('beforeend', epEditorHtml());
+      const se = e.target.closest('.season-editor');
+      const wrap = se.querySelector('.ep-editors');
+      const si = $$('.season-editor', form).indexOf(se);
+      const seasonNum = seasonNumberFromEditor(se, si + 1);
+      wrap.insertAdjacentHTML('beforeend', epEditorHtml({}, seasonNum, wrap.children.length + 1));
     }
     if (e.target.closest('[data-remove-ep]')) e.target.closest('.ep-editor').remove();
     if (e.target.closest('[data-remove-season]')) e.target.closest('.season-editor').remove();
@@ -396,28 +400,43 @@ export function openAddModal(editId = null) {
       if (localPath) data.localPath = localPath;
     } else {
       data.tvmazeId = tvmazeShowRef($('#f-tvmaze').value) || currentTvmazeId || item?.tvmazeId || '';
-      data.seasons = $$('.season-editor', form).map(se => ({
-        name: $('.f-season-name', se).value.trim(),
-        episodes: $$('.ep-editor', se).map(ee => ({
-          tvmazeId: ee.dataset.tvmazeId || '',
-          season: ee.dataset.season || '',
-          number: ee.dataset.number || '',
-          title: $('.f-ep-title', ee).value.trim(),
-          airdate: $('.f-ep-airdate', ee).value.trim(),
-          subtitle: $('.f-ep-sub', ee).value.trim(),
-          link: $('.f-ep-link', ee).value.trim(),
-          localPath: ee.dataset.localPath || ''
-        })).filter(ep => ep.title || ep.link || ep.localPath)
-      })).filter(s => s.episodes.length);
+      data.seasons = $$('.season-editor', form).map((se, si) => {
+        const fallbackSeason = seasonNumberFromEditor(se, si + 1);
+        return {
+          name: $('.f-season-name', se).value.trim(),
+          episodes: $$('.ep-editor', se).map((ee, ei) => {
+            const sNum = ee.dataset.season !== '' ? Number(ee.dataset.season) : fallbackSeason;
+            const eNum = ee.dataset.number !== '' ? Number(ee.dataset.number) : (ei + 1);
+            return {
+              tvmazeId: ee.dataset.tvmazeId || '',
+              season: Number.isFinite(sNum) ? sNum : fallbackSeason,
+              number: Number.isFinite(eNum) ? eNum : (ei + 1),
+              title: $('.f-ep-title', ee).value.trim(),
+              airdate: $('.f-ep-airdate', ee).value.trim(),
+              subtitle: $('.f-ep-sub', ee).value.trim(),
+              link: $('.f-ep-link', ee).value.trim(),
+              localPath: ee.dataset.localPath || ''
+            };
+          }).filter(ep => ep.title || ep.link || ep.localPath)
+        };
+      }).filter(s => s.episodes.length);
     }
     // keep fields the form doesn't edit (AI summary, scores, watched ticks, runtimes…)
     if (item) {
       const { seasons: _, ...extras } = item;
       Object.assign(data, { ...extras, ...data });
-      const oldEps = new Map((item.seasons || []).flatMap(se => se.episodes || [])
-        .map(ep => [ep.tvmazeId || `${ep.season}/${ep.number}/${ep.title}`, ep]));
+      const oldById = new Map(), oldByNum = new Map(), oldByPath = new Map(), oldByTitle = new Map();
+      (item.seasons || []).forEach((se, si) => (se.episodes || []).forEach((ep, ei) => {
+        if (ep.tvmazeId) oldById.set(String(ep.tvmazeId), ep);
+        oldByNum.set(`${ep.season ?? (si + 1)}:${ep.number ?? (ei + 1)}`, ep);
+        if (ep.localPath) oldByPath.set(ep.localPath, ep);
+        if (ep.title) oldByTitle.set(ep.title, ep);
+      }));
       for (const se of data.seasons || []) se.episodes = se.episodes.map(ep => {
-        const old = oldEps.get(ep.tvmazeId || `${ep.season}/${ep.number}/${ep.title}`);
+        const old = (ep.tvmazeId && oldById.get(String(ep.tvmazeId))) ||
+          oldByNum.get(`${ep.season}:${ep.number}`) ||
+          (ep.localPath && oldByPath.get(ep.localPath)) ||
+          oldByTitle.get(ep.title);
         return old ? { ...old, ...ep } : ep;
       });
     }
@@ -425,6 +444,7 @@ export function openAddModal(editId = null) {
     else state.library.unshift(data);
 
     saveLibrary();
+    scheduleLocalAvailabilityRefresh();
     closeModal();
     toast(item ? 'Saved ✓' : `Added “${data.title}” ✓`);
     render();

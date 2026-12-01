@@ -724,7 +724,8 @@ async function streamOllama(messages, temperature, onToken, format) {
 export async function sendChat(text) {
   if (chatBusy) { toast('Let me finish this reply first'); return; }
   chatLog.push({ role: 'user', text });
-  if (isAirClient) {
+  const wantsAction = isActionIntent(text);
+  if (isAirClient && wantsAction) {
     chatLog.push({ role: 'assistant', text: 'Actions only work on the Mac app' });
     saveChat();
     renderChat();
@@ -738,7 +739,6 @@ export async function sendChat(text) {
   renderChat();
 
   const outsideMode = state.settings.allowOutsideSuggestions;
-  const wantsAction = isActionIntent(text);
   const wantsRecommendation = !wantsAction && isRecommendationIntent(text);
 
   // Outside mode streams the model naturally. Library-only recommendation requests use

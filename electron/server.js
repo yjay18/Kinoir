@@ -71,7 +71,10 @@ function isLocalRequest(req) {
 function parseCookies(header = '') {
   return Object.fromEntries(String(header).split(';').map(part => {
     const at = part.indexOf('=');
-    return at < 0 ? ['', ''] : [part.slice(0, at).trim(), decodeURIComponent(part.slice(at + 1).trim())];
+    if (at < 0) return ['', ''];
+    const raw = part.slice(at + 1).trim();
+    try { return [part.slice(0, at).trim(), decodeURIComponent(raw)]; }
+    catch { return [part.slice(0, at).trim(), raw]; }
   }).filter(([key]) => key));
 }
 
@@ -236,6 +239,24 @@ async function handleScores(res, body, chosen) {
   }
 }
 
+const libraryCache = new Map();   // targetPath -> { mtimeMs, size, library }
+
+async function readLibrary(rootDir) {
+  const target = path.join(rootDir, 'library', 'library.json');
+  try {
+    const st = await fsp.stat(target);
+    const cached = libraryCache.get(target);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.library;
+    const parsed = JSON.parse(await fsp.readFile(target, 'utf8'));
+    const library = Array.isArray(parsed?.library) ? parsed.library : [];
+    libraryCache.set(target, { mtimeMs: st.mtimeMs, size: st.size, library });
+    return library;
+  } catch {
+    libraryCache.delete(target);
+    return [];
+  }
+}
+
 /* Atomic write of library/library.json — identical semantics to server.py:
    write a temp file on the same filesystem, then rename over the target. */
 async function saveLibrary(rootDir, payload) {
@@ -248,11 +269,51 @@ async function saveLibrary(rootDir, payload) {
   const data = JSON.stringify({ library }, null, 2) + '\n';
   await fsp.writeFile(tmp, data, 'utf8');
   await fsp.rename(tmp, target);
+  try {
+    const st = await fsp.stat(target);
+    libraryCache.set(target, { mtimeMs: st.mtimeMs, size: st.size, library });
+  } catch { libraryCache.delete(target); }
   return path.relative(rootDir, target);
 }
 
+function streamFile(req, res, filePath, stat, contentType, extraHeaders = {}) {
+  const baseHeaders = {
+    ...extraHeaders,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'no-store',
+    'Content-Type': contentType
+  };
+  const range = req.headers?.range;
+  if (range && stat.size > 0) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+    if (!m || (!m[1] && !m[2])) {
+      res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${stat.size}` });
+      return res.end();
+    }
+    const start = m[1] ? Number(m[1]) : Math.max(0, stat.size - Number(m[2]));
+    const end = m[1] && m[2] ? Math.min(stat.size - 1, Number(m[2])) : stat.size - 1;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= stat.size) {
+      res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${stat.size}` });
+      return res.end();
+    }
+    res.writeHead(206, {
+      ...baseHeaders,
+      'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+      'Content-Length': end - start + 1
+    });
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(filePath, { start, end }).pipe(res);
+    return;
+  }
+  res.writeHead(200, { ...baseHeaders, 'Content-Length': stat.size });
+  if (req.method === 'HEAD') return res.end();
+  fs.createReadStream(filePath).pipe(res);
+}
+
 function serveStatic(staticRoot, dataRoot, req, res, remote = false) {
-  let urlPath = decodeURIComponent(req.url.split('?')[0]);
+  let urlPath;
+  try { urlPath = decodeURIComponent(req.url.split('?')[0]); }
+  catch { return send(res, 400, 'Bad request'); }
   if (urlPath === '/' || urlPath === '') urlPath = '/index.html';
   const allowed = urlPath === '/index.html' || urlPath.startsWith('/library/') ||
     STATIC_PREFIXES.some(prefix => urlPath.startsWith(prefix));
@@ -273,36 +334,32 @@ function serveStatic(staticRoot, dataRoot, req, res, remote = false) {
       } catch { return send(res, 500, JSON.stringify({ error: 'Could not read library' }),
         { 'Content-Type': 'application/json; charset=utf-8' }); }
     }
-    res.writeHead(200, {
-      ...SECURITY_HEADERS,
-      'Cache-Control': 'no-store',
-      'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
-      'Content-Length': stat.size
-    });
-    if (req.method === 'HEAD') return res.end();
-    fs.createReadStream(filePath).pipe(res);
+    streamFile(
+      req,
+      res,
+      filePath,
+      stat,
+      MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
+      SECURITY_HEADERS
+    );
   });
 }
 
 /* Collect every local file path already linked in the saved library. */
 async function knownLocalPaths(rootDir) {
   const set = new Set();
-  try {
-    const lib = JSON.parse(await fsp.readFile(path.join(rootDir, 'library', 'library.json'), 'utf8')).library || [];
-    for (const item of lib) {
-      if (item.localPath) set.add(item.localPath);
-      for (const s of item.seasons || [])
-        for (const ep of s.episodes || []) if (ep.localPath) set.add(ep.localPath);
-    }
-  } catch { /* no library yet */ }
+  const lib = await readLibrary(rootDir);
+  for (const item of lib) {
+    if (item.localPath) set.add(item.localPath);
+    for (const s of item.seasons || [])
+      for (const ep of s.episodes || []) if (ep.localPath) set.add(ep.localPath);
+  }
   return set;
 }
 
 async function localAvailability(rootDir) {
-  let library;
-  try {
-    library = JSON.parse(await fsp.readFile(path.join(rootDir, 'library', 'library.json'), 'utf8')).library || [];
-  } catch { return { ids: [], missingIds: [], availableKeys: [], missingKeys: [] }; }
+  const library = await readLibrary(rootDir);
+  if (!library.length) return { ids: [], missingIds: [], availableKeys: [], missingKeys: [] };
   const results = await Promise.all(library.map(async item => {
     const id = String(item.id || '');
     const candidates = item.type === 'movie'
@@ -311,15 +368,15 @@ async function localAvailability(rootDir) {
         (season.episodes || []).map((episode, ei) =>
           ({ file: episode.localPath, key: `${id}/${si}/${ei}` })));
     const linked = candidates.filter(candidate => candidate.file);
-    const availableKeys = [];
-    for (const candidate of linked) {
+    const availableKeys = (await Promise.all(linked.map(async candidate => {
       try {
         const stat = await fsp.stat(candidate.file);
-        if (stat.isFile() && stat.size > 0) availableKeys.push(candidate.key);
-      } catch { /* moved, removed, or currently unavailable */ }
-    }
+        return stat.isFile() && stat.size > 0 ? candidate.key : null;
+      } catch { return null; }
+    }))).filter(Boolean);
+    const availableSet = new Set(availableKeys);
     return { id, available: availableKeys.length, linked: linked.length, availableKeys,
-      missingKeys: linked.filter(candidate => !availableKeys.includes(candidate.key))
+      missingKeys: linked.filter(candidate => !availableSet.has(candidate.key))
         .map(candidate => candidate.key) };
   }));
   const valid = results.filter(entry => /^[\w-]+$/.test(entry.id));
@@ -348,17 +405,14 @@ async function handleScan(rootDir, res, body) {
 /* First local file for an item: the movie's own file, else the first episode
    that has one (context.md: teasers use the first episode of a series). */
 async function firstLocalFile(rootDir, id) {
-  let lib;
-  try {
-    lib = JSON.parse(await fsp.readFile(path.join(rootDir, 'library', 'library.json'), 'utf8')).library || [];
-  } catch { return null; }
+  const lib = await readLibrary(rootDir);
   const item = lib.find(i => i.id === id);
   if (!item) return null;
   const candidates = [item.localPath,
     ...(item.seasons || []).flatMap(s => (s.episodes || []).map(ep => ep.localPath))];
   for (const p of candidates) {
     if (!p) continue;
-    try { if (fs.statSync(p).isFile()) return p; } catch { /* moved/unmounted */ }
+    try { if ((await fsp.stat(p)).isFile()) return p; } catch { /* moved/unmounted */ }
   }
   return null;
 }
@@ -366,37 +420,35 @@ async function firstLocalFile(rootDir, id) {
 /* Resolve a playable local path from the SAVED library (never from the URL) —
    the path comes from library.json, which the user populated via the picker/scanner. */
 async function resolveLocalPath(rootDir, id, s, e) {
-  let raw;
-  try { raw = await fsp.readFile(path.join(rootDir, 'library', 'library.json'), 'utf8'); }
-  catch { return null; }
-  let lib;
-  try { lib = JSON.parse(raw).library; } catch { return null; }
-  const item = (lib || []).find(i => i.id === id);
+  const lib = await readLibrary(rootDir);
+  const item = lib.find(i => i.id === id);
   if (!item) return null;
   const p = item.type === 'movie'
     ? item.localPath
     : item.seasons?.[s]?.episodes?.[e]?.localPath;
   if (!p) return null;
-  try { if (!fs.statSync(p).isFile()) return null; } catch { return null; }
+  try { if (!(await fsp.stat(p)).isFile()) return null; } catch { return null; }
   return p;
 }
 
-function serveSessionFile(sess, name, res) {
+function serveSessionFile(sess, name, req, res) {
   const file = path.join(sess.dir, path.basename(name));   // basename blocks traversal
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) return send(res, 404, 'Not found');
-    res.writeHead(200, {
-      'Cache-Control': 'no-store',
-      'Content-Type': MEDIA_MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
-      'Content-Length': st.size
-    });
-    fs.createReadStream(file).pipe(res);
+    streamFile(req, res, file, st, MEDIA_MIME[path.extname(file).toLowerCase()] || 'application/octet-stream');
   });
 }
 
 /* Local-playback routes. Returns true if the request was a media route. */
-async function handleMedia(rootDir, res, pathname) {
-  let m = pathname.match(/^\/probe\/([^/]+)\/(\d+)\/(\d+)$/);
+async function handleMedia(rootDir, req, res, pathname) {
+  let m = pathname.match(/^\/hls\/([^/]+)\/(\d+)\/(\d+)$/);
+  if (m && req.method === 'DELETE') {
+    media.killSession(`${m[1]}/${m[2]}/${m[3]}`);
+    send(res, 200, JSON.stringify({ ok: true }), { 'Content-Type': 'application/json' });
+    return true;
+  }
+  if (req.method !== 'GET') return false;
+  m = pathname.match(/^\/probe\/([^/]+)\/(\d+)\/(\d+)$/);
   if (m) {
     const [, id, s, e] = m;
     const file = await resolveLocalPath(rootDir, id, +s, +e);
@@ -417,7 +469,7 @@ async function handleMedia(rootDir, res, pathname) {
       if (!file) { send(res, 404, 'no local file'); return true; }
       sess = await media.ensureHls(key, file, await media.probe(file));
     }
-    serveSessionFile(sess, name, res);
+    serveSessionFile(sess, name, req, res);
     return true;
   }
   m = pathname.match(/^\/subs\/([^/]+)\/(\d+)\/(\d+)\/(-?\d+)\.vtt$/);
@@ -457,13 +509,13 @@ function handle(staticRoot, dataRoot, runtime, req, res) {
   const remote = !local;
   if (remote && !hasAirSession(req, runtime))
     return reject(res, 403, 'Enable Kinoir Air in Settings, then scan the current pairing code.', pathname);
-  if (req.method === 'POST' && !sameOrigin(req))
+  if ((req.method === 'POST' || req.method === 'DELETE') && !sameOrigin(req))
     return reject(res, 403, 'Cross-site requests are not allowed.', pathname);
   if (remote && req.method === 'POST' && !REMOTE_POST_ROUTES.has(pathname))
     return reject(res, 403, 'Kinoir Air devices are read-only.', pathname);
-  if (req.method === 'GET' &&
+  if ((req.method === 'GET' || req.method === 'DELETE') &&
       (pathname.startsWith('/probe/') || pathname.startsWith('/hls/') || pathname.startsWith('/subs/'))) {
-    handleMedia(dataRoot, res, pathname)
+    handleMedia(dataRoot, req, res, pathname)
       .then(done => { if (!done) send(res, 404, 'Not found'); })
       .catch(err => send(res, 500, JSON.stringify({ error: String(err.message || err) }), { 'Content-Type': 'application/json' }));
     return;
@@ -476,8 +528,7 @@ function handle(staticRoot, dataRoot, runtime, req, res) {
       try {
         const { id } = JSON.parse(body || '{}');
         if (typeof id !== 'string' || !/^[\w-]+$/.test(id)) throw new Error('invalid id');
-        const { library = [] } = JSON.parse(await fsp.readFile(
-          path.join(dataRoot, 'library', 'library.json'), 'utf8'));
+        const library = await readLibrary(dataRoot);
         const movie = library.find(item => item.id === id && item.type === 'movie');
         if (!movie?.localPath) throw new Error('no local movie');
         const info = await Promise.race([
@@ -529,10 +580,7 @@ function handle(staticRoot, dataRoot, runtime, req, res) {
     const lm = pathname.match(/^\/api\/subtitles\/list\/([^/]+)$/);
     if (lm) {
       (async () => {
-        let lib;
-        try {
-          lib = JSON.parse(await fsp.readFile(path.join(dataRoot, 'library', 'library.json'), 'utf8')).library || [];
-        } catch { lib = []; }
+        const lib = await readLibrary(dataRoot);
         const item = lib.find(i => i.id === lm[1]);
         if (!item) return send(res, 404, JSON.stringify({ ok: false }), { 'Content-Type': 'application/json' });
         const rows = [];
@@ -579,10 +627,7 @@ function handle(staticRoot, dataRoot, runtime, req, res) {
       const file = previews.previewPath(dataRoot, pm[1]);
       fs.stat(file, (err, st) => {
         if (err || !st.isFile()) return send(res, 404, 'no preview');
-        res.writeHead(200, { 'Cache-Control': 'no-store', 'Content-Type': 'video/mp4',
-          'Content-Length': st.size });
-        if (req.method === 'HEAD') return res.end();
-        fs.createReadStream(file).pipe(res);
+        streamFile(req, res, file, st, 'video/mp4');
       });
       return;
     }
@@ -759,6 +804,7 @@ function startServer(staticRoot, preferredPort = 4174, dataRoot = staticRoot, ru
 
 module.exports = {
   startServer,
+  readLibrary,
   saveLibrary,
   isLoopbackAddress,
   localAvailability,

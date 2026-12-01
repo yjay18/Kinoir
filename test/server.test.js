@@ -9,12 +9,14 @@ const path = require('node:path');
 const {
   isLoopbackAddress,
   localAvailability,
+  readLibrary,
   sameOrigin,
   sanitizeLibrary,
   saveLibrary,
   startServer,
   trustedHost
 } = require('../electron/server');
+const media = require('../electron/media');
 
 test('server skips ports occupied on IPv4 loopback', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kinoir-server-'));
@@ -82,9 +84,113 @@ test('library saves atomically and availability distinguishes stale files', asyn
   ] });
   const saved = JSON.parse(await fs.readFile(path.join(root, 'library', 'library.json'), 'utf8'));
   assert.equal(saved.library.length, 2);
+  const cached = await readLibrary(root);
+  assert.equal(cached.length, 2);
+  assert.equal(await readLibrary(root), cached); // returns cached reference when file is unchanged
   const status = await localAvailability(root);
   assert.deepEqual(status.ids, ['ready']);
   assert.deepEqual(status.missingIds, ['missing']);
   assert.deepEqual(status.availableKeys, ['ready/0/0']);
   assert.deepEqual(status.missingKeys, ['missing/0/0']);
+});
+
+test('malformed URI and malformed cookies do not crash static handler', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kinoir-uri-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const { server } = await startServer(root, 0, root, { air: { enabled: true, token: 'secret-token-1234567890' } });
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  let status = 0, body = '';
+  server.emit('request', {
+    method: 'GET',
+    url: '/%E0%A4%A',
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: { host: '127.0.0.1:4174', cookie: 'bad=%E0%A4%A' }
+  }, {
+    writeHead(s) { status = s; },
+    end(b) { body = String(b || ''); }
+  });
+  assert.equal(status, 400);
+  assert.equal(body, 'Bad request');
+});
+
+test('static and preview routes support HTTP byte-range requests (206 and 416)', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kinoir-range-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const previewsDir = path.join(root, 'library', 'previews');
+  await fs.mkdir(previewsDir, { recursive: true });
+  await fs.writeFile(path.join(previewsDir, 'clip1.mp4'), '0123456789abcdef');
+  const { server } = await startServer(root, 0, root);
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const requestRange = (url, range) => new Promise(resolve => {
+    let status = 0, headers = {};
+    const chunks = [];
+    const res = new (require('node:stream').Writable)({
+      write(chunk, _enc, cb) { chunks.push(Buffer.from(chunk)); cb(); }
+    });
+    res.writeHead = (s, h) => { status = s; headers = h || {}; };
+    const origEnd = res.end.bind(res);
+    res.end = (chunk) => {
+      if (chunk) chunks.push(Buffer.from(chunk));
+      origEnd();
+      resolve({ status, headers, body: Buffer.concat(chunks).toString('utf8') });
+    };
+    server.emit('request', {
+      method: 'GET',
+      url,
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: { host: '127.0.0.1:4174', ...(range ? { range } : {}) }
+    }, res);
+  });
+
+  const partial = await requestRange('/library/previews/clip1.mp4', 'bytes=2-5');
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers['Content-Range'], 'bytes 2-5/16');
+  assert.equal(partial.headers['Accept-Ranges'], 'bytes');
+  assert.equal(partial.body, '2345');
+
+  const legacyPartial = await requestRange('/preview/clip1.mp4', 'bytes=10-');
+  assert.equal(legacyPartial.status, 206);
+  assert.equal(legacyPartial.headers['Content-Range'], 'bytes 10-15/16');
+  assert.equal(legacyPartial.body, 'abcdef');
+
+  const invalid = await requestRange('/preview/clip1.mp4', 'bytes=50-60');
+  assert.equal(invalid.status, 416);
+  assert.equal(invalid.headers['Content-Range'], 'bytes */16');
+});
+
+test('DELETE /hls/:id/:s/:e terminates an active HLS session', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kinoir-hls-'));
+  const hlsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kinoir-hls-sess-'));
+  t.after(async () => {
+    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(hlsDir, { recursive: true, force: true });
+  });
+  let killed = false;
+  media.sessions.set('movie1/0/0', {
+    dir: hlsDir,
+    proc: { kill() { killed = true; } },
+    done: false,
+    created: Date.now()
+  });
+
+  const { server } = await startServer(root, 0, root);
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  let status = 0;
+  await new Promise(resolve => {
+    server.emit('request', {
+      method: 'DELETE',
+      url: '/hls/movie1/0/0',
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: { host: '127.0.0.1:4174', origin: 'http://127.0.0.1:4174' }
+    }, {
+      writeHead(s) { status = s; },
+      end() { resolve(); }
+    });
+  });
+  assert.equal(status, 200);
+  assert.equal(killed, true);
+  assert.equal(media.sessions.has('movie1/0/0'), false);
 });

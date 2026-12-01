@@ -1,7 +1,7 @@
 /* ================= Keyboard navigation ================= */
 import { $, $$ } from './dom.js';
 import { state, isAirClient } from './state.js';
-import { render, goBack } from './views.js';
+import { render, goBack, playNextEpisode, dismissUpNext } from './views.js';
 import { openAddModal, openSettings, modalOpen, closeModal } from './modals.js';
 import { toggleChat } from './concierge.js';
 
@@ -50,6 +50,13 @@ function moveFocus(dx, dy) {
   let ri = rows.findIndex(r => r.includes(document.activeElement));
   let ci = ri >= 0 ? rows[ri].indexOf(document.activeElement) : 0;
   if (ri < 0) { focusAndReveal(rows[0][0]); return; }
+  if (dy && document.activeElement.closest('.card-grid')) {      // wrapped grid: step to the card above/below
+    const here = document.activeElement.getBoundingClientRect();
+    const target = rows[ri].map(el => [el, el.getBoundingClientRect()])
+      .filter(([, r]) => Math.abs(r.left - here.left) < 8 && (r.top - here.top) * dy > 8)
+      .sort(([, a], [, b]) => (a.top - b.top) * dy)[0];
+    if (target) { focusAndReveal(target[0]); return; }
+  }
   if (dy) ri = Math.min(rows.length - 1, Math.max(0, ri + dy));
   if (dx) ci = Math.min(rows[ri].length - 1, Math.max(0, ci + dx));
   ci = Math.min(ci, rows[ri].length - 1);
@@ -67,6 +74,7 @@ document.addEventListener('keydown', e => {
     if (modalOpen()) { closeModal(); return; }
     if (!$('#chat-panel').hidden) { toggleChat(false); return; }
     if (isTyping(e)) { e.target.blur(); focusFirst(); return; }
+    if (dismissUpNext()) return;
     if (state.view.name !== 'home') { goBack(); return; }
     return;
   }
@@ -85,6 +93,7 @@ document.addEventListener('keydown', e => {
     case 'c': case 'C': toggleChat(); break;
     case 's': case 'S': if (!isAirClient) openSettings(); break;
     case 'p': case 'P': state.view = { name: 'picker' }; render(); break;
+    case 'n': case 'N': playNextEpisode(); break;
     case 'h': case 'H': state.view = { name: 'home' }; render(); break;
     case 'e': case 'E': if (!isAirClient && state.view.name === 'detail') openAddModal(state.view.id); break;
   }

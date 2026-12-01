@@ -209,10 +209,12 @@ function applyMovie(m, title) {
     existing.localPath = m.cand.path;
     if (info?.image && !existing.cover) existing.cover = info.image;
     if (info?.summary && !existing.subtitle) existing.subtitle = info.summary.slice(0, 180);
+    if (info?.genres?.length && !existing.genre) existing.genre = info.genres.slice(0, 2).join(' · ');
     return;
   }
   state.library.unshift({
-    id: uid(), type: 'movie', title: finalTitle, genre: '',
+    id: uid(), type: 'movie', title: finalTitle,
+    genre: (info?.genres || []).slice(0, 2).join(' · '),
     subtitle: info?.summary ? info.summary.slice(0, 180) : '', cover: info?.image || '',
     wikiTitle: info?.wikiTitle || '', localPath: m.cand.path, added: Date.now()
   });

@@ -7,6 +7,21 @@ const kinoir = {
   pickVideoFile: (title) => ipcRenderer.invoke('pick-video-file', { title }),
   pickFolder: () => ipcRenderer.invoke('pick-folder'),
   playNative: (path, title, playlist, pip) => ipcRenderer.invoke('play-native', { path, title, playlist, pip }),
+  playEmbedded: (path, title, start, pip, hasNext) =>
+    ipcRenderer.invoke('play-embedded', { path, title, start, pip, hasNext }),
+  embeddedCommand: (args) => ipcRenderer.invoke('embedded-command', args),
+  toggleEmbeddedPip: () => ipcRenderer.invoke('embedded-pip'),
+  setEmbeddedRight: (px) => ipcRenderer.invoke('embedded-right', px),
+  searchSubtitles: (request) => ipcRenderer.invoke('subs-search', request),
+  loadSubtitle: (request) => ipcRenderer.invoke('subs-load', request),
+  stopEmbedded: (restore) => ipcRenderer.invoke('stop-embedded', restore),
+  hideEmbedded: () => ipcRenderer.invoke('hide-embedded'),
+  onEmbeddedEvent: (fn) => {
+    const listener = (_event, data) => fn(data);
+    ipcRenderer.on('embedded-event', listener);
+    return () => ipcRenderer.removeListener('embedded-event', listener);
+  },
+  nativePositions: (paths) => ipcRenderer.invoke('native-positions', paths),
   openExternalFile: (path) => ipcRenderer.invoke('open-external-file', { path }),
   buildPreviewFromFile: (id, path) => ipcRenderer.invoke('build-preview-from-file', { id, path }),
   getComponentStatus: () => ipcRenderer.invoke('get-component-status'),

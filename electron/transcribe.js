@@ -8,7 +8,7 @@ const os = require('os');
 const path = require('path');
 const { resolveWhisper, resolveModelPath } = require('./subtitles.js');
 
-const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
+const ffmpegPath = () => process.env.FFMPEG_PATH || 'ffmpeg';
 const MAX_BYTES = 10 * 1024 * 1024;
 const NEEDS_SETUP = 'Voice search needs an OpenAI key in Settings, or local Whisper ' +
   '(brew install whisper-cpp) with a generated subtitle model.';
@@ -57,7 +57,7 @@ async function transcribeLocal(audio, mime, packsRoot, resourcesDir) {
     const wav = path.join(dir, 'clip.wav');
     await fsp.writeFile(src, audio);
     // whisper.cpp wants 16 kHz mono WAV.
-    await run(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-i', src,
+    await run(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', '-i', src,
       '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-y', wav]);
     // -nt: plain text, no timestamps, straight to stdout.
     const out = await run(whisper, ['-m', model, '-f', wav, '-l', 'auto', '-nt', '-np']);

@@ -136,11 +136,15 @@ async function buildPreview(dataRoot, id, file) {
       ...(hasAudio ? ['-map', '[aout]', '-c:a', 'aac', '-b:a', '96k'] : ['-an']), ...codec,
       '-movflags', '+faststart', '-y', tmp];
     try {
-      await run(ffmpeg, argsFor(['-c:v', 'h264_videotoolbox', '-b:v', '400k']));
-    } catch {   // no VideoToolbox (or it rejected the source) — software fallback
-      await run(ffmpeg, argsFor(['-c:v', 'libx264', '-crf', '30', '-preset', 'veryfast']));
+      try {
+        await run(ffmpeg, argsFor(['-c:v', 'h264_videotoolbox', '-b:v', '400k']));
+      } catch {   // no VideoToolbox (or it rejected the source) — software fallback
+        await run(ffmpeg, argsFor(['-c:v', 'libx264', '-crf', '30', '-preset', 'veryfast']));
+      }
+      await fsp.rename(tmp, out);
+    } finally {
+      await fsp.rm(tmp, { force: true }).catch(() => {});
     }
-    await fsp.rename(tmp, out);
     await recordPreview(dataRoot, id);
     return out;
   }).finally(() => building.delete(id));

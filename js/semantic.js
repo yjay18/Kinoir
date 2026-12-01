@@ -29,16 +29,37 @@ let dbPromise = new Promise((resolve, reject) => {
 
 // Embeddings never change once saved, so search reads them from memory after the first lookup.
 const cache = new Map();
+let cacheLoaded = null;
+
+async function ensureCacheLoaded() {
+  if (cacheLoaded) return cacheLoaded;
+  cacheLoaded = (async () => {
+    try {
+      const db = await dbPromise;
+      await new Promise(resolve => {
+        const tx = db.transaction('embeddings', 'readonly');
+        const store = tx.objectStore('embeddings');
+        const keysReq = store.getAllKeys();
+        const valsReq = store.getAll();
+        tx.oncomplete = () => {
+          const keys = keysReq.result || [];
+          const vals = valsReq.result || [];
+          for (let i = 0; i < keys.length; i++) {
+            if (!cache.has(keys[i]) && vals[i]) cache.set(keys[i], vals[i]);
+          }
+          resolve();
+        };
+        tx.onerror = () => resolve();
+      });
+    } catch { /* ignore IDB unavailability */ }
+  })();
+  return cacheLoaded;
+}
 
 export async function getEmbedding(id) {
   if (cache.has(id)) return cache.get(id);
-  const db = await dbPromise;
-  return new Promise(resolve => {
-    const tx = db.transaction('embeddings', 'readonly');
-    const req = tx.objectStore('embeddings').get(id);
-    req.onsuccess = () => { if (req.result) cache.set(id, req.result); resolve(req.result); };
-    req.onerror = () => resolve(null);
-  });
+  await ensureCacheLoaded();
+  return cache.get(id) ?? null;
 }
 
 export async function saveEmbedding(id, array) {

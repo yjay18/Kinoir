@@ -14,7 +14,8 @@
     "dist": "electron-builder --mac dir --arm64",
     "dist:release": "electron-builder --mac dmg zip --arm64 --x64",
     "install:ollama-pack": "./scripts/bundle-ollama.sh",
-    "install:iina-pack": "./scripts/bundle-iina.sh"
+    "install:iina-pack": "./scripts/bundle-iina.sh",
+    "build:mpv-embed": "./scripts/build-mpv-embed.sh"
   },
   "devDependencies": {
     "@xenova/transformers": "^2.17.2",
@@ -32,6 +33,10 @@
     "appId": "com.yuuv.kinoir",
     "productName": "Kinoir",
     "asar": true,
+    "asarUnpack": [
+      "**/node_modules/ffmpeg-static/**",
+      "electron/native/*.node"
+    ],
     "directories": {
       "output": "dist",
       "buildResources": "build"

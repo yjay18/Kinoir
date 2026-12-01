@@ -7,9 +7,11 @@ const { spawn } = require('child_process');
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
-const { startServer } = require('./server');
+const { startServer, readLibrary } = require('./server');
 const media = require('./media');
 const nativeplay = require('./nativeplay');
+const mpvembed = require('./mpvembed');
+const onlinesubs = require('./onlinesubs');
 const previews = require('./previews');
 const subtitles = require('./subtitles');
 const ai = require('./ai');
@@ -171,7 +173,7 @@ async function isApprovedLibraryVideo(fp) {
   const resolved = path.resolve(fp);
   if (approvedVideoPaths.has(resolved)) return true;
   try {
-    const library = JSON.parse(fs.readFileSync(path.join(DATA_ROOT, 'library', 'library.json'), 'utf8')).library || [];
+    const library = await readLibrary(DATA_ROOT);
     return library.some(item => item.localPath && path.resolve(item.localPath) === resolved ||
       (item.seasons || []).some(season => (season.episodes || []).some(episode =>
         episode.localPath && path.resolve(episode.localPath) === resolved)));
@@ -187,6 +189,50 @@ ipcMain.handle('play-native', async (_e, { path: fp, title, playlist, pip } = {}
     return { ok: true, player: nativeplay.playNative(fp, process.resourcesPath, PACKS_ROOT, title, safePlaylist, pip) };
   }
   catch (err) { return { ok: false, error: String(err.message || err) }; }
+});
+// First choice for local files: mpv inside the Kinoir window. A failure here is
+// reported back so the renderer can fall back to IINA, then the in-app player.
+ipcMain.handle('play-embedded', async (_e, { path: fp, title, start, pip, hasNext } = {}) => {
+  try {
+    if (!mainWindow) throw new Error('no window');
+    if (!await isApprovedLibraryVideo(fp)) throw new Error('file is not part of the saved library');
+    await mpvembed.play(mainWindow, path.resolve(fp), { title: String(title || ''), start: Number(start) || 0, pip: Boolean(pip), hasNext: Boolean(hasNext) },
+      PACKS_ROOT, event => mainWindow?.webContents.send('embedded-event', event));
+    return { ok: true };
+  }
+  catch (err) { return { ok: false, error: String(err.message || err) }; }
+});
+ipcMain.handle('stop-embedded', (_e, restore) => { mpvembed.stop(restore !== false); });
+ipcMain.handle('hide-embedded', () => { mpvembed.hide(); });
+if (process.env.KINOIR_MPV_LOG) ipcMain.handle('embedded-command', (_e, args) => mpvembed.command(args));   // debugging aid
+ipcMain.handle('embedded-pip', () => { mpvembed.togglePip(); });
+ipcMain.handle('embedded-right', (_e, px) => { mpvembed.setRight(px); });
+
+// Online subtitle search for a library file; the pick is saved beside the video and loaded.
+ipcMain.handle('subs-search', async (_e, { path: fp, query, season, episode, lang } = {}) => {
+  try {
+    if (!await isApprovedLibraryVideo(fp)) throw new Error('file is not part of the saved library');
+    return { ok: true, results: await onlinesubs.search({ file: path.resolve(fp),
+      query: String(query || '').slice(0, 120), season, episode, lang: String(lang || 'eng').slice(0, 3) }) };
+  }
+  catch (err) { return { ok: false, error: String(err.message || err) }; }
+});
+ipcMain.handle('subs-load', async (_e, { path: fp, link, encoding, lang } = {}) => {
+  try {
+    if (!await isApprovedLibraryVideo(fp)) throw new Error('file is not part of the saved library');
+    const saved = await onlinesubs.download({ file: path.resolve(fp), link: String(link || ''), encoding, lang });
+    mpvembed.addSubtitle(saved);
+    return { ok: true };
+  }
+  catch (err) { return { ok: false, error: String(err.message || err) }; }
+});
+
+// Where IINA left off in each library file, so cards can show progress. Read-only.
+ipcMain.handle('native-positions', async (_e, paths) => {
+  const out = {};
+  for (const fp of (Array.isArray(paths) ? paths : []).slice(0, 50))
+    if (await isApprovedLibraryVideo(fp)) out[fp] = nativeplay.watchLaterPosition(path.resolve(fp));
+  return out;
 });
 // Option 3: open in the user's default app for that file.
 ipcMain.handle('open-external-file', async (_e, { path: fp } = {}) => {
@@ -281,7 +327,14 @@ async function createWindow() {
 
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.loadURL(`http://127.0.0.1:${serverInfo.port}/index.html`);
-  mainWindow.on('closed', () => { mainWindow = null; });
+  // Cmd+W (or the close button) during a movie closes the movie, not the whole window.
+  mainWindow.on('close', event => {
+    if (mpvembed.isOpen() && !quitting) {
+      event.preventDefault();
+      mainWindow.webContents.send('embedded-event', { type: 'back' });
+    } else mpvembed.stop();
+  });
+  mainWindow.on('closed', () => { mpvembed.stop(); mainWindow = null; });   // never leave a video without its window
 }
 
 function buildMenu() {
@@ -614,9 +667,12 @@ app.whenReady().then(async () => {
   });
 });
 
+let quitting = false;
 app.on('before-quit', () => { 
+  quitting = true;
   if (ollamaProcess) { try { ollamaProcess.kill(); } catch {} }
   try { media.killAllSessions(); } catch { /* nothing to clean */ } 
+  try { subtitles.cleanup(); } catch { /* nothing to clean */ }
   drive.cancelAll();
 });
 

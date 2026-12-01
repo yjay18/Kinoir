@@ -360,6 +360,30 @@ main { width: 100%; padding: 118px var(--page-gutter) 90px; outline: none; }
   color: #7ef0ab; font-weight: 600; }
 
 /* ---------- Rows & cards ---------- */
+/* ---------- Home filter / sort bar ---------- */
+.home-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 14px;
+  margin-bottom: 30px; border-radius: 20px; }
+.chip { font: inherit; font-size: 0.86rem; color: var(--text-dim); cursor: pointer; padding: 6px 14px;
+  border-radius: 999px; background: transparent; border: 1px solid transparent;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out); }
+.chip:hover { color: var(--text); background: var(--control-bg); }
+.chip.on { color: var(--text); background: rgb(var(--accent-rgb) / 0.24); border-color: rgb(var(--accent-rgb) / 0.5); }
+.chip:focus-visible, .hf-sort select:focus-visible { outline: none; border-color: var(--stroke-bright);
+  box-shadow: 0 0 0 3px var(--focus-ring); }
+.chip.icon { padding: 6px 8px; display: grid; place-items: center; }
+.chip.icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round; }
+.hf-sep { width: 1px; height: 18px; background: var(--stroke); margin: 0 4px; }
+.hf-space { flex: 1; }
+.hf-sort { display: flex; align-items: center; gap: 8px; color: var(--text-dim); font-size: 0.86rem; }
+.hf-sort select { font: inherit; color: var(--text); background: var(--control-bg); border: 1px solid var(--stroke);
+  border-radius: 12px; padding: 6px 10px; cursor: pointer; }
+.hf-sort select option { background: var(--select-bg); color: var(--text); }
+.row.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  gap: 26px 18px; overflow: visible; padding-bottom: 20px; }
+.row.card-grid .card { width: auto; }
+.grid-section { content-visibility: visible; }
+
 .row-section { margin-bottom: 40px; content-visibility: auto; contain-intrinsic-block-size: auto 380px; }
 .row-title { font-size: 1.25rem; font-weight: 700; letter-spacing: -0.01em;
   margin-bottom: 16px; padding-left: 4px; }
@@ -497,6 +521,15 @@ main { width: 100%; padding: 118px var(--page-gutter) 90px; outline: none; }
 }
 .ep-play { color: var(--text-dim); font-size: 1.2rem; padding-top: 1px; }
 
+/* Watch progress: a thin bar along the bottom of a cover or an episode row. */
+.card-progress, .ep-progress { position: absolute; pointer-events: none; overflow: hidden; }
+.card-progress { inset: 0 0 auto; aspect-ratio: 2 / 3; border-radius: 20px; z-index: 2; }
+.ep-progress { inset: auto 18px 0; height: 3px; border-radius: 3px 3px 0 0; background: rgba(255, 255, 255, 0.14); }
+.card-progress i, .ep-progress i { position: absolute; left: 0; bottom: 0; height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+.card-progress::after { content: ''; position: absolute; inset: auto 0 0; height: 5px; background: rgba(0, 0, 0, 0.55); }
+.card-progress i { height: 5px; z-index: 1; }
+
 /* ---------- Player ---------- */
 .player { position: fixed; inset: 0; z-index: 80; background: #000;
   --text: rgba(255, 255, 255, 0.94); --text-dim: rgba(255, 255, 255, 0.62);
@@ -507,6 +540,37 @@ main { width: 100%; padding: 118px var(--page-gutter) 90px; outline: none; }
   max-width: calc(100vw - 40px); }
 .player-top .pt-title { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .player-top .pt-sub { color: var(--text-dim); font-size: 0.85rem; white-space: nowrap; }
+.player-top .pt-next { width: 14px; height: 14px; vertical-align: -2px; fill: currentColor;
+  stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.up-next { position: absolute; right: 28px; bottom: 96px; z-index: 3; width: min(340px, calc(100vw - 56px));
+  padding: 16px 18px; display: grid; gap: 10px; animation: up-next-in var(--dur-slow) var(--ease-out); }
+.up-next .un-kicker { color: var(--text-dim); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em; }
+.up-next .un-title { font-weight: 700; overflow-wrap: anywhere; }
+.up-next .un-bar { height: 3px; border-radius: 3px; overflow: hidden; background: rgba(255, 255, 255, 0.16); }
+.up-next .un-bar i { display: block; height: 100%; transform-origin: left;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2)); animation: up-next-count 8s linear forwards; }
+@keyframes up-next-in { from { opacity: 0; transform: translateY(12px); } }
+@keyframes up-next-count { to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .up-next, .up-next .un-bar i { animation: none; } }
+/* Subtitle search: sits in the strip the embedded video leaves free on the right. */
+.sub-panel { position: absolute; top: 12px; right: 12px; bottom: 12px; width: 356px; z-index: 3;
+  display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 20px; }
+.sp-head { display: flex; align-items: center; justify-content: space-between; }
+.sp-form { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.sp-form input { grid-column: 1 / -1; }
+.sp-form input, .sp-form select { font: inherit; color: var(--text); background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--stroke); border-radius: 12px; padding: 8px 10px; min-width: 0; }
+.sp-form input:focus-visible, .sp-form select:focus-visible { outline: none; border-color: rgba(255, 255, 255, 0.7); }
+.sp-form select option { background: #1b1d26; color: #fff; }
+.sp-status { color: var(--text-dim); font-size: 0.84rem; min-height: 1.2em; }
+.sp-results { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.sp-result { font: inherit; color: var(--text); text-align: left; cursor: pointer; padding: 10px 12px;
+  border-radius: 12px; background: rgba(255, 255, 255, 0.06); border: 1px solid transparent; display: grid; gap: 4px; }
+.sp-result:hover, .sp-result:focus-visible { outline: none; background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.4); }
+.sp-name { font-size: 0.86rem; overflow-wrap: anywhere; }
+.sp-meta { color: var(--text-dim); font-size: 0.76rem; }
+.sp-exact { color: var(--accent-2); }
 .player iframe { flex: 1; width: 100%; border: none; }
 .player .local-video { flex: 1; width: 100%; height: 100%; min-height: 0;
   background: #000; object-fit: contain; }
