@@ -192,17 +192,28 @@ ipcMain.handle('play-native', async (_e, { path: fp, title, playlist, pip } = {}
 });
 // First choice for local files: mpv inside the Kinoir window. A failure here is
 // reported back so the renderer can fall back to IINA, then the in-app player.
-ipcMain.handle('play-embedded', async (_e, { path: fp, title, start, pip, hasNext } = {}) => {
+let embeddedRequest = 0;
+let embeddedRequestId = null;
+function stopEmbeddedPlayer(restore = true) {
+  embeddedRequest++;
+  return mpvembed.stop(restore);
+}
+
+ipcMain.handle('play-embedded', async (_e, { path: fp, title, start, pip, hasNext, requestId } = {}) => {
+  const request = ++embeddedRequest;
+  embeddedRequestId = requestId;
   try {
+    if (!Number.isSafeInteger(requestId) || requestId <= 0) throw new Error('invalid playback request');
     if (!mainWindow) throw new Error('no window');
     if (!await isApprovedLibraryVideo(fp)) throw new Error('file is not part of the saved library');
-    await mpvembed.play(mainWindow, path.resolve(fp), { title: String(title || ''), start: Number(start) || 0, pip: Boolean(pip), hasNext: Boolean(hasNext) },
+    if (request !== embeddedRequest) return { ok: false, cancelled: true };
+    const playing = await mpvembed.play(mainWindow, path.resolve(fp), { title: String(title || ''), start: Number(start) || 0, pip: Boolean(pip), hasNext: Boolean(hasNext), requestId },
       PACKS_ROOT, event => mainWindow?.webContents.send('embedded-event', event));
-    return { ok: true };
+    return { ok: playing, cancelled: !playing };
   }
-  catch (err) { return { ok: false, error: String(err.message || err) }; }
+  catch (err) { return { ok: false, cancelled: request !== embeddedRequest, error: String(err.message || err) }; }
 });
-ipcMain.handle('stop-embedded', (_e, restore) => { mpvembed.stop(restore !== false); });
+ipcMain.handle('stop-embedded', (_e, restore) => stopEmbeddedPlayer(restore !== false));
 ipcMain.handle('hide-embedded', () => { mpvembed.hide(); });
 if (process.env.KINOIR_MPV_LOG) ipcMain.handle('embedded-command', (_e, args) => mpvembed.command(args));   // debugging aid
 ipcMain.handle('embedded-pip', () => { mpvembed.togglePip(); });
@@ -296,6 +307,7 @@ async function createWindow() {
     minHeight: 600,
     backgroundColor: '#05060b',
     title: 'Kinoir',
+    fullscreenable: process.platform !== 'darwin',
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -331,10 +343,14 @@ async function createWindow() {
   mainWindow.on('close', event => {
     if (mpvembed.isOpen() && !quitting) {
       event.preventDefault();
-      mainWindow.webContents.send('embedded-event', { type: 'back' });
-    } else mpvembed.stop();
+      mainWindow.webContents.send('embedded-event', { type: 'back', requestId: embeddedRequestId });
+    } else stopEmbeddedPlayer();
   });
-  mainWindow.on('closed', () => { mpvembed.stop(); mainWindow = null; });   // never leave a video without its window
+  mainWindow.webContents.on('render-process-gone', () => stopEmbeddedPlayer());
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => {
+    if (isMainFrame) void stopEmbeddedPlayer();
+  });
+  mainWindow.on('closed', () => { stopEmbeddedPlayer(); mainWindow = null; });   // never leave a video without its window
 }
 
 function buildMenu() {
@@ -347,7 +363,11 @@ function buildMenu() {
         { role: 'reload' },
         ...(!app.isPackaged ? [{ role: 'toggleDevTools' }] : []),
         { type: 'separator' },
-        { role: 'togglefullscreen' }
+        { label: 'Toggle Full Screen', accelerator: 'Control+Command+F', click: () => {
+          if (!mainWindow) return;
+          if (process.platform === 'darwin') mainWindow.setSimpleFullScreen(!mainWindow.isSimpleFullScreen());
+          else mainWindow.setFullScreen(!mainWindow.isFullScreen());
+        } }
       ]
     },
     { role: 'windowMenu' }
@@ -668,12 +688,16 @@ app.whenReady().then(async () => {
 });
 
 let quitting = false;
-app.on('before-quit', () => { 
+app.on('before-quit', event => {
+  if (quitting) return;
+  event.preventDefault();
   quitting = true;
   if (ollamaProcess) { try { ollamaProcess.kill(); } catch {} }
   try { media.killAllSessions(); } catch { /* nothing to clean */ } 
   try { subtitles.cleanup(); } catch { /* nothing to clean */ }
   drive.cancelAll();
+  // Keep AppKit's main loop alive until mpv has closed its Cocoa window.
+  void stopEmbeddedPlayer().finally(() => app.quit());
 });
 
 app.on('window-all-closed', () => {

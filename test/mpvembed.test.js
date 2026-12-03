@@ -9,9 +9,194 @@ const { loadOptions } = require('../electron/mpvembed');
 test('Drive load options quote the title, floor the start and read ahead', () => {
   const file = path.join(os.homedir(), 'Library', 'CloudStorage', 'GoogleDrive-a@b.c', 'My Drive', 'x.mkv');
   assert.equal(loadOptions(file, 'A, B', 12.7),
-    'force-media-title=%4%A, B,start=12,cache=yes,demuxer-max-bytes=512MiB,demuxer-max-back-bytes=64MiB,cache-pause-wait=2');
+    'pause=no,force-media-title=%4%A, B,start=12,cache=yes,demuxer-max-bytes=512MiB,demuxer-max-back-bytes=64MiB,cache-pause-wait=2');
 });
 
-test('non-Drive load options are empty without a title or start', () => {
-  assert.equal(loadOptions('/Users/someone/Movies/x.mkv', '', 0), '');
+test('each load unpauses only the incoming file', () => {
+  assert.equal(loadOptions('/Users/someone/Movies/x.mkv', '', 0), 'pause=no');
+});
+
+const fs = require('node:fs');
+const vm = require('node:vm');
+const { EventEmitter } = require('node:events');
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+
+function player() {
+  const starts = [], commands = [], events = [], blockers = new Set();
+  let stops = 0, teardown = Promise.resolve(), blockerId = 0;
+  const addon = {
+    start(_libs, _handle, _inset, callback) { starts.push(callback); },
+    command(args, id) { commands.push({ args: Array.from(args), id }); },
+    stop() { stops++; return teardown; },
+    setNext() {}, hide() {}, pip() {}, setRight() {}
+  };
+  const powerSaveBlocker = {
+    start(type) { assert.equal(type, 'prevent-display-sleep'); const id = blockerId++; blockers.add(id); return id; },
+    stop(id) { assert.ok(blockers.delete(id)); }
+  };
+  const module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../electron/mpvembed.js'), 'utf8'), {
+    module, Buffer, Date, setTimeout, clearTimeout, process: { platform: 'darwin' },
+    require(name) {
+      if (name === './native/kinoir_mpv.node') return addon;
+      if (name === './drive') return { isDrivePath: () => false };
+      if (name === 'fs') return { existsSync: () => true };
+      if (name === 'electron') return { powerSaveBlocker };
+      return require(name);
+    }
+  });
+  const api = module.exports;
+  const win = Object.assign(new EventEmitter(), {
+    simple: false, native: false, exitCalls: 0,
+    isDestroyed: () => false,
+    getNativeWindowHandle: () => Buffer.alloc(8),
+    isFullScreen() { return this.native; },
+    setFullScreen(value) { assert.equal(value, false); this.exitCalls++; },
+    isSimpleFullScreen() { return this.simple; },
+    setSimpleFullScreen(value) { this.simple = value; }
+  });
+  return { api, win, events, starts, commands, blockers,
+    get stops() { return stops; },
+    holdTeardown() { const pending = deferred(); teardown = pending.promise; return pending.resolve; },
+    play(requestId = 1) {
+      return api.play(win, '/episode.mkv', { requestId }, '', e => events.push(e));
+    },
+    emit(type, value, index = starts.length - 1, id = commands.filter(c => c.args[0] === 'loadfile').at(-1)?.id) {
+      starts[index](type, value, id);
+    }
+  };
+}
+
+test('reusing a loaded engine rejects old callbacks, old load IDs and pre-load progress/EOF', async () => {
+  const p = player();
+  assert.equal(await p.play(10), true);
+  assert.equal(p.win.simple, true);
+  p.emit('file-loaded');
+  p.emit('pause', false);
+  assert.equal(p.blockers.size, 1);
+  p.emit('time-pos', 120);
+  const oldId = p.commands.filter(c => c.args[0] === 'loadfile').at(-1).id;
+  assert.equal(await p.play(11), true);
+  assert.equal(p.stops, 0);
+  assert.equal(p.blockers.size, 0);
+  const before = p.events.length;
+  p.emit('eof-reached', true, 0, oldId);
+  p.emit('eof-reached', true, 1, oldId);
+  p.emit('duration', 900, 1, oldId);
+  p.emit('time-pos', 800);
+  p.emit('eof-reached', true);
+  assert.equal(p.events.length, before);
+  p.emit('file-loaded');
+  p.emit('duration', 60);
+  p.emit('pause', false);
+  assert.equal(p.events.at(-1).requestId, 11);
+  assert.equal(p.events.at(-1).value, 60);
+  assert.equal(p.blockers.size, 1);
+  assert.ok(p.commands.filter(c => c.args[0] === 'loadfile').every(c => c.args[4] === 'pause=no'));
+  assert.ok(!p.commands.some(c => c.args[0] === 'set' && c.args[1] === 'pause'));
+  await p.api.stop();
+  assert.equal(p.win.simple, false);
+  assert.equal(p.blockers.size, 0);
+});
+
+test('rapid replacements cancel a loading engine and wait for teardown; only latest starts', async () => {
+  const p = player();
+  await p.play(1);
+  const finish = p.holdTeardown();
+  const second = p.play(2);
+  const third = p.play(3);
+  assert.equal(p.stops, 1);
+  await Promise.resolve();
+  assert.equal(p.starts.length, 1);
+  p.emit('file-loaded', undefined, 0, 1);
+  assert.equal(p.events.length, 0);
+  finish();
+  assert.equal(await second, false);
+  assert.equal(await third, true);
+  assert.equal(p.starts.length, 2);
+  p.emit('file-loaded');
+  assert.equal(p.events.at(-1).requestId, 3);
+  await p.api.stop();
+});
+
+test('Back during teardown cannot reopen the cancelled episode', async () => {
+  const p = player();
+  await p.play();
+  const finish = p.holdTeardown();
+  const next = p.play(2);
+  const stop = p.api.stop();
+  finish();
+  assert.equal(await next, false);
+  await stop;
+  assert.equal(p.starts.length, 1);
+  assert.equal(p.win.simple, false);
+});
+
+test('native fullscreen exit is shared and cancelled playback never starts afterward', async () => {
+  const p = player();
+  p.win.native = true;
+  const first = p.play(1);
+  await Promise.resolve();
+  const second = p.play(2);
+  await Promise.resolve();
+  assert.equal(p.win.exitCalls, 1);
+  await p.api.stop();
+  p.win.native = false;
+  p.win.emit('leave-full-screen');
+  assert.equal(await first, false);
+  assert.equal(await second, false);
+  assert.equal(p.starts.length, 0);
+  assert.equal(p.win.listenerCount('leave-full-screen'), 0);
+});
+
+test('pause, EOF, hide, error and shutdown release sleep prevention; PiP restores the window', async () => {
+  const p = player();
+  await p.play(1);
+  p.emit('file-loaded');
+  p.emit('pause', false);
+  p.emit('pause', true);
+  assert.equal(p.blockers.size, 0);
+  p.emit('pause', false);
+  p.api.setPip(true);
+  assert.equal(p.win.simple, false);
+  assert.equal(p.blockers.size, 1);
+  p.api.setPip(false);
+  assert.equal(p.win.simple, true);
+  p.emit('eof-reached', true);
+  p.emit('eof-reached', true);
+  assert.equal(p.events.filter(e => e.type === 'eof').length, 1);
+  assert.equal(p.blockers.size, 0);
+  p.emit('pause', false);
+  assert.equal(p.blockers.size, 0);
+  p.api.hide();
+  assert.equal(p.api.isOpen(), false);
+  await p.play(2);
+  p.emit('file-loaded');
+  p.emit('pause', false);
+  p.emit('error');
+  assert.equal(p.blockers.size, 0);
+  await p.play(3);
+  p.emit('file-loaded');
+  p.emit('pause', false);
+  p.emit('shutdown');
+  assert.equal(p.blockers.size, 0);
+  assert.equal(p.api.isOpen(), false);
+  await p.api.stop();
+});
+
+test('missing native addon fails cleanly for the fallback chain', async () => {
+  const module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../electron/mpvembed.js'), 'utf8'), {
+    module, Buffer, process: { platform: 'darwin' },
+    require(name) {
+      if (name === './native/kinoir_mpv.node') throw new Error('missing');
+      return require(name.startsWith('./') ? '../electron/' + name.slice(2) : name);
+    }
+  });
+  await assert.rejects(module.exports.play({}, '/episode.mkv', {}, '', () => {}), /not built/);
 });

@@ -724,7 +724,8 @@ function playerHtml({ id, s, e, embedded: inWindow }) {
         <svg class="pt-next" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5l9 7-9 7zM17 5v14"/></svg> <kbd>N</kbd></button>` : ''}
     </div>`;
 
-  if (inWindow) return `<div class="player"></div>`;      // mpv draws the video and its own controls over this
+  if (inWindow) return `<div class="player">${embedded?.ready ? '' :
+    `${top}<div class="player-status" data-embedded-status>Opening video…</div>`}</div>`;
   if (localPath) {
     return `<div class="player">
       ${top}
@@ -823,8 +824,7 @@ export function removeFromContinueWatching(id) {
   return state.watchLog.length !== before;
 }
 
-// Every local file in the desktop app goes to IINA. This intentionally includes
-// MP4/MOV files so macOS/Chromium never chooses QuickTime or the in-app player.
+// Every local file in the desktop app uses the native player chain, including MP4/MOV.
 function useNativePlayer(item, s = 0, e = 0) {
   const p = localPathFor(item, s, e);
   return Boolean(p && window.kinoir?.playNative);
@@ -832,6 +832,7 @@ function useNativePlayer(item, s = 0, e = 0) {
 
 /* ---- mpv inside the Kinoir window (desktop app) ---- */
 let embedded = null;             // { id, s, e, pos, dur, saved } while mpv is playing in the window
+let embeddedRequest = 0;
 
 function flushEmbedded() {
   if (embedded?.pos > 0) saveWatchPosition(embedded.id, embedded.s, embedded.e, embedded.pos, embedded.dur);
@@ -842,6 +843,7 @@ let embeddedScreen = false;      // the window went fullscreen for playback and 
 // restore: also leave the fullscreen that playback opened (only when leaving the player).
 function stopEmbedded(restore = false) {
   if (!embedded && !(restore && embeddedScreen)) return;
+  embeddedRequest++;
   flushEmbedded();
   embedded = null;
   if (restore) embeddedScreen = false;
@@ -921,8 +923,13 @@ async function pickSubtitle(index) {
 }
 
 window.kinoir?.onEmbeddedEvent?.(ev => {
-  if (!embedded) return;
+  if (!embedded || ev.requestId !== embedded.requestId) return;
   const { id, s, e } = embedded;
+  if (ev.type === 'loaded') {
+    embedded.ready = true;
+    $('#view [data-embedded-status]')?.remove();
+    return;
+  }
   if (ev.type === 'pip') {                      // mini-player on: browse freely; off: back to the player
     embedded.pip = ev.value;
     state.view = ev.value ? { name: 'detail', id } : { name: 'player', id, s, e, embedded: true };
@@ -959,6 +966,7 @@ window.kinoir?.onEmbeddedEvent?.(ev => {
 
 // Local files in the desktop app: mpv inside the window, else IINA, else the in-app player.
 async function playLocalNative(item, s = 0, e = 0) {
+  const requestId = ++embeddedRequest;
   flushEmbedded();
   embedded = null;                 // ignore the old video's events while the new one starts
   const p = localPathFor(item, s, e);
@@ -972,15 +980,14 @@ async function playLocalNative(item, s = 0, e = 0) {
     const pip = Boolean(state.settings.alwaysPip);
     const start = resumeSeconds(state.watchLog.find(w => w.itemId === item.id), s, e);
     const hasNext = item.type === 'show' && Boolean(nextEpisode(item, s, e, isEpisodeAvailable));
-    const r = await window.kinoir.playEmbedded(p, nativeLabel(item, s, e), start, pip, hasNext).catch(() => null);
-    if (r?.ok) {
-      embedded = { id: item.id, s, e, pos: 0, dur: 0, saved: Date.now(), pip };
-      embeddedScreen = true;
-      if (!pip) state.view = { name: 'player', id: item.id, s, e, embedded: true };
-      render();
-      return;
-    }
+    const pending = embedded = { id: item.id, s, e, pos: 0, dur: 0, saved: Date.now(), pip, requestId, ready: false };
+    embeddedScreen = true;
+    if (!pip) state.view = { name: 'player', id: item.id, s, e, embedded: true };
+    render();
+    const r = await window.kinoir.playEmbedded(p, nativeLabel(item, s, e), start, pip, hasNext, requestId).catch(() => null);
+    if (requestId !== embeddedRequest || embedded !== pending || r?.ok) return;
     stopEmbedded(true);        // don't leave the old video orphaned
+    if (r?.cancelled) return;
   }
   playInIina(item, s, e);
 }
@@ -989,6 +996,8 @@ const nativeLabel = (item, s, e) =>
   item.type === 'show' ? `${item.title} — ${episodeCode(item, s, e, '')}` : item.title;
 
 function playInIina(item, s = 0, e = 0) {
+  const request = embeddedRequest;
+  const origin = state.view;
   const p = localPathFor(item, s, e);
   const label = nativeLabel(item, s, e);
   // Collect remaining episode paths in the season for auto-advance (⏭ in mpv)
@@ -998,6 +1007,7 @@ function playInIina(item, s = 0, e = 0) {
     playlist = eps.slice(e + 1).map(ep => ep.localPath).filter(Boolean);
   }
   window.kinoir.playNative(p, label, playlist, Boolean(state.settings.alwaysPip)).then(r => {
+    if (request !== embeddedRequest || state.view !== origin) return;
     if (r?.ok) {
       const name = { mpv: 'mpv', iina: 'IINA', vlc: 'VLC', system: 'your player' }[r.player] || 'your player';
       toast(`Playing in ${name}`);
@@ -1005,7 +1015,10 @@ function playInIina(item, s = 0, e = 0) {
       toast('Native player unavailable — playing in-app');
       state.view = { name: 'player', id: item.id, s, e }; render();
     }
-  }).catch(() => { state.view = { name: 'player', id: item.id, s, e }; render(); });
+  }).catch(() => {
+    if (request !== embeddedRequest || state.view !== origin) return;
+    state.view = { name: 'player', id: item.id, s, e }; render();
+  });
 }
 
 export function playEpisode(id, s = 0, e = 0) {

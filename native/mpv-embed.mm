@@ -17,6 +17,7 @@ static struct {
   int (*initialize)(mpv_handle *);
   int (*command_async)(mpv_handle *, uint64_t, const char **);
   int (*observe_property)(mpv_handle *, uint64_t, const char *, mpv_format);
+  int (*unobserve_property)(mpv_handle *, uint64_t);
   void (*set_wakeup_callback)(mpv_handle *, void (*)(void *), void *);
   mpv_event *(*wait_event)(mpv_handle *, double);
   void (*terminate_destroy)(mpv_handle *);
@@ -30,7 +31,13 @@ static bool g_pip = false;                // floating mini-player instead of fil
 static napi_threadsafe_function g_tsfn = NULL;   // created once, never released
 static bool g_attachedPending = false;
 static napi_ref g_callback = NULL;
-static NSString *const kTitle = @"kinoir-mpv-embed";
+static NSString *const kTitlePrefix = @"kinoir-mpv-embed-";
+static NSString *g_title = nil;
+static uint64_t g_loadId = 0;
+static int64_t g_entryId = -1;
+static bool g_ready = false, g_hidden = false;
+static napi_deferred g_stopDeferred = NULL;
+static napi_ref g_stopPromise = NULL;
 
 static void cmd(NSArray<NSString *> *args) {
   if (!g_mpv) return;
@@ -60,6 +67,7 @@ static NSString *clockText(double t) {
 @property(strong) id monitor, resizeObserver;
 @property(weak) NSWindow *window;
 @property BOOL dragging, menuOpen, hasNext;
+@property NSUInteger visibility;
 @property double duration;
 @end
 
@@ -145,8 +153,12 @@ static NSString *clockText(double t) {
     object:w queue:nil usingBlock:^(NSNotification *) { [me layout]; }];
   w.acceptsMouseMovedEvents = YES;
   self.monitor = [NSEvent addLocalMonitorForEventsMatchingMask:
-      NSEventMaskMouseMoved | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskScrollWheel
-    handler:^NSEvent *(NSEvent *e) { if (e.window == me.window) [me show]; return e; }];
+      NSEventMaskMouseMoved | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskLeftMouseDragged | NSEventMaskScrollWheel
+    handler:^NSEvent *(NSEvent *e) {
+      if (e.type == NSEventTypeLeftMouseUp) me.dragging = NO;
+      if (e.window == me.window) [me show];
+      return e;
+    }];
   [self show];
 }
 
@@ -179,6 +191,8 @@ static NSString *clockText(double t) {
 
 // Visible on any mouse activity; fades after a pause unless the pointer rests on a panel.
 - (void)show {
+  self.visibility++;
+  self.bar.hidden = self.top.hidden = NO;
   self.bar.animator.alphaValue = 1;
   self.top.animator.alphaValue = 1;
   [self.hideTimer invalidate];
@@ -187,22 +201,43 @@ static NSString *clockText(double t) {
 }
 
 - (void)hideIfIdle {
+  if (!(NSEvent.pressedMouseButtons & 1)) self.dragging = NO;
   NSPoint p = self.window.mouseLocationOutsideOfEventStream;
   if (self.dragging || self.menuOpen || NSPointInRect(p, self.bar.frame) || NSPointInRect(p, self.top.frame)) {
     [self show];
     return;
   }
-  self.bar.animator.alphaValue = 0;
-  self.top.animator.alphaValue = 0;
+  NSUInteger visibility = ++self.visibility;
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+    context.duration = 0.2;
+    self.bar.animator.alphaValue = 0;
+    self.top.animator.alphaValue = 0;
+  } completionHandler:^{
+    if (self.visibility == visibility) self.bar.hidden = self.top.hidden = YES;
+  }];
+  if (self.window.isKeyWindow && NSPointInRect(p, self.window.contentView.bounds))
+    [NSCursor setHiddenUntilMouseMoves:YES];
 }
 
 - (void)remove {
+  self.visibility++;
+  [NSCursor setHiddenUntilMouseMoves:NO];
   [self.hideTimer invalidate];
   if (self.monitor) [NSEvent removeMonitor:self.monitor];
   if (self.resizeObserver) [[NSNotificationCenter defaultCenter] removeObserver:self.resizeObserver];
   self.monitor = nil; self.resizeObserver = nil;
   [self.bar removeFromSuperview];
   [self.top removeFromSuperview];
+}
+
+- (void)resetFile {
+  self.dragging = NO;
+  self.tracks = @[];
+  self.duration = 0;
+  self.seek.doubleValue = 0;
+  self.seek.maxValue = 1;
+  self.title.stringValue = @"";
+  [self setTime:0];
 }
 
 - (void)togglePlay:(id)sender { cmd(@[@"cycle", @"pause"]); }
@@ -307,7 +342,7 @@ static bool loadLib(const std::vector<std::string> &paths) {
 #define SYM(field, name) (*(void **)(&M.field) = dlsym(lib, name))
     if (SYM(create, "mpv_create") && SYM(set_option_string, "mpv_set_option_string") &&
         SYM(initialize, "mpv_initialize") && SYM(command_async, "mpv_command_async") &&
-        SYM(observe_property, "mpv_observe_property") &&
+        SYM(observe_property, "mpv_observe_property") && SYM(unobserve_property, "mpv_unobserve_property") &&
         SYM(set_wakeup_callback, "mpv_set_wakeup_callback") &&
         SYM(wait_event, "mpv_wait_event") && SYM(terminate_destroy, "mpv_terminate_destroy"))
       return g_loaded = true;
@@ -333,7 +368,7 @@ static void applyPip() {
   if (!g_child || !g_parent) return;
   @try {
   if (g_pip) {
-    if (g_child.parentWindow) [g_parent removeChildWindow:g_child];
+    if (g_child.parentWindow) [g_child.parentWindow removeChildWindow:g_child];
     g_child.level = NSFloatingWindowLevel;
     g_child.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
     g_child.styleMask |= NSWindowStyleMaskResizable;
@@ -343,7 +378,7 @@ static void applyPip() {
     g_ui.pip.image = [g_ui symbol:@"pip.exit" size:15];
   } else {
     g_ui.pip.image = [g_ui symbol:@"pip.enter" size:15];
-    g_child.level = NSNormalWindowLevel;
+    g_child.level = g_parent.level;
     g_child.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary;
     g_child.styleMask &= ~NSWindowStyleMaskResizable;
     [g_child setFrame:targetRect() display:YES];
@@ -353,41 +388,76 @@ static void applyPip() {
   } @catch (NSException *e) { NSLog(@"kinoir-mpv pip: %@", e); }   // never let AppKit take the app down
 }
 
-// A closed mpv window lingers, hidden, in the app's window list. Rename it so the
-// next movie can never mistake it for its own window (that showed a blank screen
-// while the real video played in a small loose window).
+// Disable tabs before mpv creates a window, and detach any existing tab group.
+static void disallowTabs(NSWindow *w) {
+  w.tabbingMode = NSWindowTabbingModeDisallowed;
+  if (w.tabGroup.windows.count > 1) [w.tabGroup removeWindow:w];
+}
+
 static void retireStrayWindows() {
   for (NSWindow *w in NSApp.windows)
-    if (w != g_child && [w.title isEqualToString:kTitle]) { [w orderOut:nil]; w.title = @"kinoir-mpv-closed"; }
+    if (w != g_child && [w.title hasPrefix:kTitlePrefix]) {
+      disallowTabs(w);
+      [w orderOut:nil];
+    }
 }
 
 static void attach() {
-  if (g_child || !g_parent) return;
-  for (NSWindow *w in NSApp.windows)
-    if (w != g_parent && [w.title isEqualToString:kTitle]) { g_child = w; break; }
+  if (!g_parent) return;
+  NSWindow *previous = g_child;
+  // mpv can replace its window or content view when the video output changes.
+  if (g_child && ![g_child.title isEqualToString:g_title]) g_child = nil;
+  if (!g_child) for (NSWindow *w in NSApp.windows)
+    if (w != g_parent && [w.title isEqualToString:g_title]) { g_child = w; break; }
   if (!g_child) return;
   @try {
-  g_child.styleMask &= ~NSWindowStyleMaskResizable;
-  place();
-  g_child.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary;
-  [g_parent addChildWindow:g_child ordered:NSWindowAbove];
-  [g_child makeKeyWindow];
-  g_ui = [KinoirControls new];
-  g_ui.hasNext = g_hasNext;
-  [g_ui installIn:g_child];
-  for (NSString *name in g_props) {                      // values that arrived before the window existed
+  disallowTabs(g_parent);
+  disallowTabs(g_child);
+  g_child.excludedFromWindowsMenu = YES;
+  BOOL install = g_ui.window != g_child;
+  if (install) {
+    [g_ui remove];
+    if (previous != g_child) {
+      if (previous.parentWindow) [previous.parentWindow removeChildWindow:previous];
+      [previous orderOut:nil];
+    }
+    g_ui = [KinoirControls new];
+    g_ui.hasNext = g_hasNext;
+    [g_ui installIn:g_child];
+  }
+  NSView *root = g_child.contentView;
+  [root addSubview:g_ui.bar positioned:NSWindowAbove relativeTo:nil];
+  [root addSubview:g_ui.top positioned:NSWindowAbove relativeTo:nil];
+  if (!g_pip) {
+    g_child.styleMask &= ~NSWindowStyleMaskResizable;
+    g_child.level = g_parent.level;
+    g_child.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary;
+    if (g_child.parentWindow != g_parent) {
+      if (g_child.parentWindow) [g_child.parentWindow removeChildWindow:g_child];
+      [g_parent addChildWindow:g_child ordered:NSWindowAbove];
+    }
+    place();
+  } else if (install) applyPip();
+  g_child.alphaValue = g_hidden ? 0 : 1;
+  g_child.ignoresMouseEvents = g_hidden;
+  if (!g_hidden && g_right <= 0) [g_child makeKeyAndOrderFront:nil];
+  for (NSString *name in g_props) {
     id value = g_props[name];
     if ([value isKindOfClass:NSNumber.class]) [g_ui property:name.UTF8String number:[value doubleValue]];
     else [g_ui property:name.UTF8String text:[value UTF8String]];
   }
-  if (g_pip) applyPip();
-  NSMutableArray *observers = [NSMutableArray array];
-  for (NSString *name in @[NSWindowDidResizeNotification, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification])
-    [observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:name object:g_parent queue:nil
-      usingBlock:^(NSNotification *) { place(); }]];
-  g_resizeObserver = observers;
-  g_attachedPending = true;
-  napi_call_threadsafe_function(g_tsfn, NULL, napi_tsfn_nonblocking);
+  if (!g_resizeObserver) {
+    NSMutableArray *observers = [NSMutableArray array];
+    for (NSString *name in @[NSWindowDidResizeNotification, NSWindowDidMoveNotification,
+        NSWindowDidChangeScreenNotification, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification])
+      [observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:name object:g_parent queue:nil
+        usingBlock:^(NSNotification *) { place(); }]];
+    g_resizeObserver = observers;
+  }
+  if (install) {
+    g_attachedPending = true;
+    napi_call_threadsafe_function(g_tsfn, NULL, napi_tsfn_nonblocking);
+  }
   } @catch (NSException *e) { NSLog(@"kinoir-mpv attach: %@", e); }
 }
 
@@ -401,15 +471,32 @@ static void attachSoon(mpv_handle *session, int triesLeft) {
 }
 
 static void setHidden(bool hidden) {
+  g_hidden = hidden;
+  if (hidden) [NSCursor setHiddenUntilMouseMoves:NO];
   if (!g_child) return;
   g_child.alphaValue = hidden ? 0 : 1;
   g_child.ignoresMouseEvents = hidden;
   if (hidden) [g_parent makeKeyWindow]; else if (!g_pip && g_right <= 0) [g_child makeKeyWindow];
 }
 
-static void stop() {
+static napi_value stop(napi_env env) {
+  napi_value promise;
+  if (g_stopPromise) {
+    napi_get_reference_value(env, g_stopPromise, &promise);
+    return promise;
+  }
+  napi_deferred deferred;
+  napi_create_promise(env, &deferred, &promise);
+  napi_value undefined;
+  napi_get_undefined(env, &undefined);
   g_attachedPending = false;
-  if (!g_mpv) return;
+  g_ready = false;
+  if (!g_mpv) {
+    napi_resolve_deferred(env, deferred, undefined);
+    return promise;
+  }
+  g_stopDeferred = deferred;
+  napi_create_reference(env, promise, 1, &g_stopPromise);
   mpv_handle *h = g_mpv;
   g_mpv = NULL;
   M.set_wakeup_callback(h, NULL, NULL);
@@ -418,7 +505,7 @@ static void stop() {
   @try {
     [g_ui remove];
     if (g_child) {
-      if (g_child.parentWindow) [g_parent removeChildWindow:g_child];
+      if (g_child.parentWindow) [g_child.parentWindow removeChildWindow:g_child];
       [g_child orderOut:nil];
     }
     g_child = nil;
@@ -427,27 +514,53 @@ static void stop() {
   g_ui = nil;
   g_child = nil;
   g_props = nil;
-  g_pip = false; g_right = 0;
+  g_pip = false; g_right = 0; g_hidden = false; g_entryId = -1;
   if (g_parent) [g_parent makeKeyWindow];
   g_parent = nil;
   // Off the main thread: teardown closes mpv's window, which needs the main thread free.
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ M.terminate_destroy(h); });
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    M.terminate_destroy(h);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      napi_handle_scope scope;
+      napi_open_handle_scope(env, &scope);
+      retireStrayWindows();
+      napi_value done;
+      napi_get_undefined(env, &done);
+      napi_resolve_deferred(env, g_stopDeferred, done);
+      g_stopDeferred = NULL;
+      napi_delete_reference(env, g_stopPromise);
+      g_stopPromise = NULL;
+      napi_close_handle_scope(env, scope);
+    });
+  });
+  return promise;
 }
 
 static void emit(napi_env env, const char *type, napi_value value) {
   if (!g_callback) return;
-  napi_value cb, global, args[2], result;
+  napi_value cb, global, args[3], result;
   napi_get_reference_value(env, g_callback, &cb);
   napi_get_global(env, &global);
   napi_create_string_utf8(env, type, NAPI_AUTO_LENGTH, &args[0]);
   args[1] = value;
   if (!value) napi_get_undefined(env, &args[1]);
-  if (napi_call_function(env, global, cb, 2, args, &result) == napi_pending_exception) {
+  napi_create_double(env, (double)g_loadId, &args[2]);
+  if (napi_call_function(env, global, cb, 3, args, &result) == napi_pending_exception) {
     napi_value err; napi_get_and_clear_last_exception(env, &err);
   }
 }
 
-// Runs on the main (JS) thread whenever mpv says it has events.
+static void observeFile() {
+  for (const char *name : {"time-pos", "duration"})
+    M.observe_property(g_mpv, g_loadId, name, MPV_FORMAT_DOUBLE);
+  for (const char *name : {"pause", "eof-reached"})
+    M.observe_property(g_mpv, g_loadId, name, MPV_FORMAT_FLAG);
+  for (const char *name : {"media-title", "track-list"})
+    M.observe_property(g_mpv, g_loadId, name, MPV_FORMAT_STRING);
+}
+
+// File observations are registered only after FILE_LOADED. Old queued values
+// retain their old observation ID, even when two episodes use the same path.
 static void drain(napi_env env, napi_value, void *, void *) {
   if (!env) return;
   if (g_attachedPending) { g_attachedPending = false; emit(env, "attached", NULL); }
@@ -455,8 +568,19 @@ static void drain(napi_env env, napi_value, void *, void *) {
     mpv_event *ev = M.wait_event(g_mpv, 0);
     if (ev->event_id == MPV_EVENT_NONE) break;
     napi_value v = NULL;
-    if (ev->event_id == MPV_EVENT_PROPERTY_CHANGE) {
+    if (ev->event_id == MPV_EVENT_START_FILE) {
+      g_entryId = ((mpv_event_start_file *)ev->data)->playlist_entry_id;
+    } else if (ev->event_id == MPV_EVENT_FILE_LOADED) {
+      g_ready = true;
+      observeFile();
+      attachSoon(g_mpv, 50);
+      emit(env, "file-loaded", NULL);
+    } else if (ev->event_id == MPV_EVENT_VIDEO_RECONFIG) {
+      attachSoon(g_mpv, 50);
+    } else if (ev->event_id == MPV_EVENT_PROPERTY_CHANGE) {
       mpv_event_property *p = (mpv_event_property *)ev->data;
+      if (!p->data || p->format == MPV_FORMAT_NONE) continue;
+      if (ev->reply_userdata && (!g_ready || ev->reply_userdata != g_loadId)) continue;
       if (!g_props) g_props = [NSMutableDictionary dictionary];
       NSString *key = [NSString stringWithUTF8String:p->name];
       if (p->format == MPV_FORMAT_DOUBLE) {
@@ -482,10 +606,14 @@ static void drain(napi_env env, napi_value, void *, void *) {
       if (m->num_args < 2 || strcmp(m->args[0], "kinoir")) continue;
       napi_create_string_utf8(env, m->args[1], NAPI_AUTO_LENGTH, &v);
       emit(env, "message", v);
+    } else if (ev->event_id == MPV_EVENT_COMMAND_REPLY) {
+      if (ev->reply_userdata == g_loadId && ev->error < 0) emit(env, "error", NULL);
     } else if (ev->event_id == MPV_EVENT_END_FILE) {
-      if (((mpv_event_end_file *)ev->data)->reason == MPV_END_FILE_REASON_ERROR) emit(env, "error", NULL);
+      mpv_event_end_file *end = (mpv_event_end_file *)ev->data;
+      if (end->playlist_entry_id == g_entryId && end->reason == MPV_END_FILE_REASON_ERROR)
+        emit(env, "error", NULL);
     } else if (ev->event_id == MPV_EVENT_SHUTDOWN) {
-      stop();
+      stop(env);
       emit(env, "shutdown", NULL);
     }
   }
@@ -516,10 +644,12 @@ static napi_value Start(napi_env env, napi_callback_info info) {
   size_t argc = 5; napi_value a[5];
   napi_get_cb_info(env, info, &argc, a, NULL, NULL);
   if (argc < 4) return fail(env, "start(libPaths, handle, inset, onEvent, [options])");
+  if (g_stopDeferred) return fail(env, "player is still stopping");
+  [NSWindow setAllowsAutomaticWindowTabbing:NO];
   if (!loadLib(strings(env, a[0]))) return fail(env, "libmpv not found");
   if (g_callback) { napi_delete_reference(env, g_callback); g_callback = NULL; }
   napi_create_reference(env, a[3], 1, &g_callback);
-  if (g_mpv) { setHidden(false); return NULL; }
+  if (g_mpv) { attach(); setHidden(false); return NULL; }
 
   void *buf = NULL; size_t len = 0;
   if (napi_get_buffer_info(env, a[1], &buf, &len) != napi_ok || len < sizeof(void *))
@@ -527,6 +657,7 @@ static napi_value Start(napi_env env, napi_callback_info info) {
   NSView *view = (__bridge NSView *)(*(void **)buf);
   g_parent = view.window;
   if (!g_parent) return fail(env, "window is not on screen");
+  disallowTabs(g_parent);
   napi_get_value_double(env, a[2], &g_inset);
 
   if (!g_tsfn) {
@@ -537,13 +668,14 @@ static napi_value Start(napi_env env, napi_callback_info info) {
   }
 
   retireStrayWindows();
+  g_title = [kTitlePrefix stringByAppendingString:NSUUID.UUID.UUIDString];
   mpv_handle *h = M.create();
   if (!h) return fail(env, "mpv_create failed");
   NSRect r = targetRect(), screen = (g_parent.screen ?: NSScreen.mainScreen).frame;
   NSString *geometry = [NSString stringWithFormat:@"%dx%d+%d+%d", (int)r.size.width, (int)r.size.height,
     (int)(r.origin.x - screen.origin.x), (int)(NSMaxY(screen) - NSMaxY(r))];
   const char *opts[][2] = {
-    {"title", kTitle.UTF8String}, {"geometry", geometry.UTF8String},
+    {"title", g_title.UTF8String}, {"geometry", geometry.UTF8String},
     {"border", "no"}, {"keepaspect-window", "no"}, {"auto-window-resize", "no"}, {"window-dragging", "no"},
     {"idle", "yes"}, {"keep-open", "yes"}, {"force-window", "no"},
     {"osc", "no"}, {"input-default-bindings", "yes"}, {"input-vo-keyboard", "yes"},
@@ -557,32 +689,46 @@ static napi_value Start(napi_env env, napi_callback_info info) {
     }
   }
   if (const char *log = getenv("KINOIR_MPV_LOG")) M.set_option_string(h, "log-file", log);   // debugging aid
-  if (M.initialize(h) < 0) { M.terminate_destroy(h); g_parent = nil; return fail(env, "mpv_initialize failed"); }
+  if (M.initialize(h) < 0) { g_mpv = h; stop(env); return fail(env, "mpv_initialize failed"); }
   g_mpv = h;
+  g_loadId = 0;
+  g_ready = false;
   M.observe_property(h, 0, "vo-configured", MPV_FORMAT_FLAG);
-  M.observe_property(h, 0, "time-pos", MPV_FORMAT_DOUBLE);
-  M.observe_property(h, 0, "duration", MPV_FORMAT_DOUBLE);
-  M.observe_property(h, 0, "eof-reached", MPV_FORMAT_FLAG);
-  for (const char *name : {"pause", "mute"}) M.observe_property(h, 0, name, MPV_FORMAT_FLAG);
+  M.observe_property(h, 0, "mute", MPV_FORMAT_FLAG);
   M.observe_property(h, 0, "volume", MPV_FORMAT_DOUBLE);
-  for (const char *name : {"media-title", "track-list"}) M.observe_property(h, 0, name, MPV_FORMAT_STRING);
   M.set_wakeup_callback(h, wakeup, NULL);
   return NULL;
 }
 
 static napi_value Command(napi_env env, napi_callback_info info) {
-  size_t argc = 1; napi_value a[1];
+  size_t argc = 2; napi_value a[2];
   napi_get_cb_info(env, info, &argc, a, NULL, NULL);
   if (!g_mpv || argc < 1) return NULL;
   std::vector<std::string> args = strings(env, a[0]);
+  bool loading = !args.empty() && args[0] == "loadfile";
+  if (loading) {
+    if (!g_ready && g_loadId) return fail(env, "previous file is still loading");
+    double loadId = 0;
+    if (argc < 2 || napi_get_value_double(env, a[1], &loadId) != napi_ok || loadId <= 0)
+      return fail(env, "loadfile requires a load ID");
+    if (g_loadId) M.unobserve_property(g_mpv, g_loadId);
+    g_loadId = (uint64_t)loadId;
+    g_entryId = -1;
+    g_ready = false;
+    [g_props removeAllObjects];
+    [g_ui resetFile];
+    g_right = 0;
+    place();
+  }
   std::vector<const char *> argv;
   for (auto &s : args) argv.push_back(s.c_str());
   argv.push_back(NULL);
-  M.command_async(g_mpv, 0, argv.data());               // mpv copies the arguments
+  if (M.command_async(g_mpv, loading ? g_loadId : 0, argv.data()) < 0)
+    return fail(env, "mpv rejected command");
   return NULL;
 }
 
-static napi_value Stop(napi_env, napi_callback_info) { stop(); return NULL; }
+static napi_value Stop(napi_env env, napi_callback_info) { return stop(env); }
 static napi_value Hide(napi_env, napi_callback_info) { if (g_mpv) { g_right = 0; place(); setHidden(true); } return NULL; }
 
 // pip(on): float the video as a mini-player, or put it back over the window.
@@ -598,10 +744,12 @@ static napi_value Pip(napi_env env, napi_callback_info info) {
 // info(): debugging aid — where the video window is.
 static napi_value Info(napi_env env, napi_callback_info) {
   NSString *out = !g_child ? @"no video window" : [NSString stringWithFormat:
-    @"frame=%@ parentFrame=%@ attached=%d onActiveSpace=%d visible=%d level=%ld pip=%d parentFullscreen=%d key=%d",
+    @"frame=%@ parentFrame=%@ attached=%d onActiveSpace=%d visible=%d level=%ld pip=%d parentFullscreen=%d key=%d childTabs=%lu parentTabs=%lu barHidden=%d topHidden=%d loadId=%llu ready=%d",
     NSStringFromRect(g_child.frame), NSStringFromRect(g_parent.frame), g_child.parentWindow == g_parent,
     g_child.isOnActiveSpace, g_child.isVisible, (long)g_child.level, g_pip,
-    (g_parent.styleMask & NSWindowStyleMaskFullScreen) != 0, g_child.isKeyWindow];
+    (g_parent.styleMask & NSWindowStyleMaskFullScreen) != 0, g_child.isKeyWindow,
+    (unsigned long)g_child.tabGroup.windows.count, (unsigned long)g_parent.tabGroup.windows.count,
+    g_ui.bar.hidden, g_ui.top.hidden, (unsigned long long)g_loadId, g_ready];
   NSMutableString *all = [NSMutableString stringWithFormat:@"%@ | windows:", out];
   for (NSWindow *w in NSApp.windows)
     [all appendFormat:@" [%@ '%@' %.0fx%.0f vis=%d]", NSStringFromClass(w.class), w.title, w.frame.size.width, w.frame.size.height, w.isVisible];
