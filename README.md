@@ -17,7 +17,7 @@ release binaries are not stored in the Pages site.
 ## Highlights
 
 - Movies and episodic shows with poster art, metadata, search, and themes.
-- Native playback through an installed copy of IINA, with in-app HLS fallback.
+- Embedded mpv playback when built, with external IINA and in-app HLS fallbacks.
 - Persistent hover previews that survive removal of the source media file.
 - Download and unavailable-file badges based on current filesystem checks.
 - Offline semantic search through a bundled MiniLM model.
@@ -52,11 +52,38 @@ Kinoir detects installed copies and keeps them outside the core package:
 - **Ollama** — local AI Concierge. Kinoir starts an installed service when
   needed; model downloads begin only after explicit confirmation in Settings.
 - **IINA** — native playback for MKV and other formats.
+- **libmpv** — embedded playback with Kinoir's native controls. Source builds
+  need the native module compiled as described below; installing IINA alone
+  does not enable the embedded player.
 - **Whisper.cpp** — local subtitle transcription. A compatible model may be
   downloaded on first use.
 
-The app remains usable when any or all of these components are absent. Open
-Settings → Optional components to see exact status and setup links.
+The app remains usable when these components are absent. Settings → Optional
+components reports Ollama, IINA and Whisper status; embedded libmpv setup is
+currently a development step.
+
+### Embedded player setup (macOS)
+
+Install the Xcode command line tools, a Node installation with headers, and
+Homebrew mpv, then compile the module for the architecture running Electron:
+
+```sh
+brew install mpv
+npm run build:mpv-embed
+npm start
+```
+
+The module loads libmpv from Homebrew or a managed `mpv/current/lib` pack.
+It is a custom libmpv player, not an IINA fork. Rebuild the module after changing
+`native/mpv-embed.mm`; its compiled output is excluded from Git. Release builds
+need a matching native module for each target architecture and an available
+libmpv installation or managed pack; libmpv is not bundled by these commands.
+
+Playback uses simple fullscreen on the current display. `F` or double-click
+toggles fullscreen, `P` toggles PiP, `N` advances to the next episode, `Shift+S`
+opens subtitle search, and Escape returns to Kinoir. Display sleep is prevented
+during embedded playback and allowed again on pause, EOF or close. Rotation and
+projector orientation controls are not included in this stability pass.
 
 ## Library data
 
@@ -97,9 +124,16 @@ not direct exposure to the internet.
 ```sh
 npm run check
 npm test
+npm run build:mpv-embed
+npm run test:mpv-embed # macOS GUI smoke test; requires ffmpeg on PATH (or FFMPEG_PATH)
 npm run dist           # unsigned local arm64 .app directory
 npm run dist:release   # arm64 + x64 DMG/ZIP release artifacts
 ```
+
+The native smoke test opens a disposable Electron window and generates its own
+clips and temporary app data. It checks episode replacement, fullscreen, PiP,
+pause/resume, EOF and teardown without loading your library. Projector behavior,
+Drive buffering and the installed release need separate validation.
 
 Release builds automatically use an available Apple signing identity. Public
 distribution still requires the maintainer's Developer ID certificate and Apple

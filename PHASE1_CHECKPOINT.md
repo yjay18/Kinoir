@@ -1,7 +1,8 @@
-# Phase 1 checkpoint
+# Phase 1 verification
 
-Stopped at the user's request on 2026-12-03. Work is saved on
-`fix/player-phase1`; Phase 1 still needs its final review and documentation pass.
+Phase 1 implementation and local verification completed on 2026-12-03 on
+`fix/player-phase1`, after resuming checkpoint `3070877` at the user's request.
+The installed app and projector setup have not been changed or validated.
 
 ## Baseline
 
@@ -14,6 +15,10 @@ Stopped at the user's request on 2026-12-03. Work is saved on
 
 - Disable automatic AppKit tabbing; use unique mpv window titles and repair
   child-window attachment, frame and HUD stacking after video reconfiguration.
+- Keep the attached video frame aligned with Kinoir in simple fullscreen.
+  mpv's Swift window clamps even explicit moves below the menu bar, so its frame
+  constraint is bypassed for the embedded child only; PiP retains the original
+  constraint. Child move/resize observers repair subsequent geometry changes.
 - Use simple fullscreen for playback and the View menu, with a guarded exit
   from any existing native fullscreen transition.
 - Tag native file observations and renderer events with load/request IDs.
@@ -26,31 +31,35 @@ Stopped at the user's request on 2026-12-03. Work is saved on
   and hold display sleep prevention only during active embedded playback.
 - Add lifecycle and renderer regressions and an isolated native smoke script.
   Compiled native output and installed dependencies are ignored by Git.
+- Preserve volume/mute state while clearing stale file properties on replacement.
+- Document source setup, fallback behavior, shortcuts and native smoke testing.
 
 ## Verification completed
 
-- `npm run check`: passed for 51 JavaScript files before the new smoke script
-  and final small edits; final aggregate syntax check remains.
-- `npm test`: 63/63 passed with localhost access before adding the four renderer
-  tests and final small edits. Five initial sandbox failures were EPERM on
-  localhost binding and passed on the authorized rerun.
-- `node --test test/player-navigation.test.js`: 4/4 passed separately.
+- `npm run check`: 52 JavaScript files passed.
+- `npm test`: 71/71 passed with localhost access, including lifecycle, PiP
+  cancellation, renderer handover and out-of-order file approval regressions.
+  Initial sandbox failures were EPERM on localhost binding and passed on the
+  authorized rerun.
 - `npm run build:mpv-embed`: passed for the current native source.
 - `npm run test:mpv-embed`: passed with the current source, using generated
   clips and disposable app data: eight successive loads with different sizes
-  and durations, pause/resume, PiP, EOF/hide, stop/reopen and rapid cancellation.
-- `git diff --check`: passed at checkpoint.
+  and durations, exact fullscreen frame alignment, pause/resume, PiP, EOF/hide,
+  stop/reopen, rapid cancellation and replacement while opening in PiP.
+- Native HUD diagnostics reported both panels hidden after idle; controls-only
+  bitmap captures were inspected before and after revealing them again.
+  These captures omit decoded video and cannot establish video visibility.
+- `git diff --check`: passed.
 
-## Remaining before calling Phase 1 complete
+## Evidence limits
 
-- Review the full diff and rerun the final combined syntax/test suite.
-- Update README playback/setup and native-smoke instructions.
-- Add coverage for cancelling/restarting a load already in PiP; the native
-  state reset was fixed but that exact case has not been exercised.
-- Visually verify HUD fading/hit testing, cursor and cancelled slider dragging.
-- Verify the actual installed app, Drive buffering, projector/multiple displays
-  and the macOS Always-tabs preference. These were not tested by the isolated
-  generated-clip smoke test.
+- The computer-use tool timed out, so manual mouse hit testing, cursor behavior
+  and cancelled slider dragging remain unverified. Gemini's independent review
+  of the controls-only captures returned no usable assessment.
+- The installed app, Drive buffering, projector/multiple displays and macOS
+  Always-tabs preference were not tested. No push or installation was performed.
+- Native runtime verification used the host's Electron 43.1.1 and Homebrew
+  libmpv; Intel builds and older macOS releases were not exercised.
 
 Rotation, flip, remembered display settings and the settings popover remain
-outside this Phase 1 checkpoint.
+outside Phase 1.

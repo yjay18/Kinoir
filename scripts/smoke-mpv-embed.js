@@ -81,6 +81,8 @@ app.whenReady().then(async () => {
       }
       assert.equal(win.isSimpleFullScreen(), true);
       assert.equal(win.isFullScreen(), false);
+      await waitFor(() => player.command(['__info']).includes('frameMatchesParent=1'),
+        'fullscreen video exactly covers its parent');
       await waitFor(() => blockers.size === 1, 'playing sleep prevention');
       return info;
     };
@@ -116,9 +118,16 @@ app.whenReady().then(async () => {
     await eventFor(13, 'loaded');
     await attached();
     await player.stop();
+    await player.play(win, clips[0], { requestId: 14, pip: true }, '', onEvent);
+    const pipReplacement = player.play(win, clips[1], { requestId: 15, pip: true }, '', onEvent);
+    assert.equal(await pipReplacement, true);
+    await eventFor(15, 'loaded');
+    await attached(true);
+    assert.equal(win.isSimpleFullScreen(), false);
+    await player.stop();
     assert.equal(blockers.size, 0);
     assert.equal(win.isSimpleFullScreen(), false);
-    console.log('Native smoke passed: 8 episode replacements, EOF/hide, pause/resume, PiP, stop/reopen, rapid load cancellation.');
+    console.log('Native smoke passed: 8 successive loads, fullscreen frame alignment, EOF/hide, pause/resume, PiP, stop/reopen, rapid cancellation and PiP replacement.');
   } catch (error) {
     console.error(error);
     process.exitCode = 1;

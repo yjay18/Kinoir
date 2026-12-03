@@ -6,12 +6,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function deferred() {
-  let resolve;
-  const promise = new Promise(r => { resolve = r; });
-  return { promise, resolve };
-}
-
 function navigation() {
   const calls = [], stops = [], fallback = [], saved = [];
   let listener;
@@ -24,7 +18,7 @@ function navigation() {
     state, DEFAULT_FILTER: {}, store: { get: (_key, value) => value, set() {} },
     window: { addEventListener() {}, kinoir: {
       onEmbeddedEvent(fn) { listener = fn; },
-      playEmbedded(...args) { const pending = deferred(); calls.push({ args, ...pending }); return pending.promise; },
+      playEmbedded(...args) { const pending = Promise.withResolvers(); calls.push({ args, ...pending }); return pending.promise; },
       stopEmbedded(restore) { stops.push(restore); },
       playNative(...args) { fallback.push(args); return Promise.resolve({ ok: true }); },
       setEmbeddedRight() {}, hideEmbedded() {}

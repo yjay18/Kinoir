@@ -20,20 +20,14 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 
-function deferred() {
-  let resolve;
-  const promise = new Promise(r => { resolve = r; });
-  return { promise, resolve };
-}
-
 function player() {
   const starts = [], commands = [], events = [], blockers = new Set();
-  let stops = 0, teardown = Promise.resolve(), blockerId = 0;
+  let stops = 0, teardown = Promise.resolve(), blockerId = 0, nativePip = false;
   const addon = {
     start(_libs, _handle, _inset, callback) { starts.push(callback); },
     command(args, id) { commands.push({ args: Array.from(args), id }); },
-    stop() { stops++; return teardown; },
-    setNext() {}, hide() {}, pip() {}, setRight() {}
+    stop() { stops++; nativePip = false; return teardown; },
+    setNext() {}, hide() {}, pip(on) { nativePip = on; }, setRight() {}
   };
   const powerSaveBlocker = {
     start(type) { assert.equal(type, 'prevent-display-sleep'); const id = blockerId++; blockers.add(id); return id; },
@@ -62,9 +56,10 @@ function player() {
   });
   return { api, win, events, starts, commands, blockers,
     get stops() { return stops; },
-    holdTeardown() { const pending = deferred(); teardown = pending.promise; return pending.resolve; },
-    play(requestId = 1) {
-      return api.play(win, '/episode.mkv', { requestId }, '', e => events.push(e));
+    get nativePip() { return nativePip; },
+    holdTeardown() { const pending = Promise.withResolvers(); teardown = pending.promise; return pending.resolve; },
+    play(requestId = 1, options = {}) {
+      return api.play(win, '/episode.mkv', { requestId, ...options }, '', e => events.push(e));
     },
     emit(type, value, index = starts.length - 1, id = commands.filter(c => c.args[0] === 'loadfile').at(-1)?.id) {
       starts[index](type, value, id);
@@ -121,6 +116,23 @@ test('rapid replacements cancel a loading engine and wait for teardown; only lat
   assert.equal(p.starts.length, 2);
   p.emit('file-loaded');
   assert.equal(p.events.at(-1).requestId, 3);
+  await p.api.stop();
+});
+
+test('cancelling a load in PiP reapplies PiP to the replacement engine', async () => {
+  const p = player();
+  await p.play(1, { pip: true });
+  assert.equal(p.nativePip, true);
+  const finish = p.holdTeardown();
+  const next = p.play(2, { pip: true });
+  assert.equal(p.nativePip, false);
+  finish();
+  assert.equal(await next, true);
+  assert.equal(p.nativePip, true);
+  assert.equal(p.win.simple, false);
+  p.emit('file-loaded');
+  p.emit('pause', false);
+  assert.equal(p.blockers.size, 1);
   await p.api.stop();
 });
 

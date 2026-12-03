@@ -5,6 +5,7 @@
    caller can fall back from. Only async mpv calls are made after init: a blocking
    call on the main thread can deadlock with mpv's window setup, which needs it. */
 #import <Cocoa/Cocoa.h>
+#import <objc/runtime.h>
 #include <dlfcn.h>
 #include <node_api.h>
 #include <mpv/client.h>
@@ -25,7 +26,7 @@ static struct {
 static bool g_loaded = false;
 static mpv_handle *g_mpv = NULL;
 static NSWindow *g_parent = nil, *g_child = nil;
-static NSArray *g_resizeObserver = nil;
+static NSArray *g_resizeObserver = nil, *g_childObserver = nil;
 static double g_inset = 0, g_right = 0;   // strips left clear for Kinoir's bar (top) and side panel (right)
 static bool g_pip = false;                // floating mini-player instead of filling the window
 static napi_threadsafe_function g_tsfn = NULL;   // created once, never released
@@ -351,16 +352,44 @@ static bool loadLib(const std::vector<std::string> &paths) {
   return false;
 }
 
+static NSRect (*g_constrainFrame)(id, SEL, NSRect, NSScreen *) = NULL;
+static NSRect constrainEmbeddedFrame(id window, SEL selector, NSRect frame, NSScreen *screen) {
+  if (window == g_child && g_parent && !g_pip) return frame;
+  return g_constrainFrame(window, selector, frame, screen);
+}
+
+static void allowEmbeddedFrame(NSWindow *window) {
+  if (g_constrainFrame) return;
+  // mpv's Swift window clamps even explicit frame changes below the menu bar.
+  // Bypass that constraint only for our attached video; PiP keeps mpv's behavior.
+  SEL selector = @selector(constrainFrameRect:toScreen:);
+  Method method = class_getInstanceMethod(window.class, selector);
+  g_constrainFrame = (NSRect (*)(id, SEL, NSRect, NSScreen *))method_getImplementation(method);
+  class_replaceMethod(window.class, selector, (IMP)constrainEmbeddedFrame, method_getTypeEncoding(method));
+}
+
 // The video sits over the window's content.
 static NSRect targetRect() {
-  NSRect r = [g_parent convertRectToScreen:g_parent.contentView.frame];
+  // Electron's simple fullscreen removes Titled but can retain a content-view offset.
+  bool fullscreen = (g_parent.styleMask & NSWindowStyleMaskFullScreen) || !(g_parent.styleMask & NSWindowStyleMaskTitled);
+  NSRect r = fullscreen ? g_parent.frame : [g_parent convertRectToScreen:
+    [g_parent.contentView convertRect:g_parent.contentView.bounds toView:nil]];
   // Fullscreen is all video; windowed keeps Kinoir's bar visible above it.
-  if (!(g_parent.styleMask & NSWindowStyleMaskFullScreen)) r.size.height = MAX(100, r.size.height - g_inset);
+  if (!fullscreen) r.size.height = MAX(100, r.size.height - g_inset);
   r.size.width = MAX(200, r.size.width - g_right);
   return r;
 }
 
-static void place() { if (g_child && g_parent && !g_pip) [g_child setFrame:targetRect() display:YES]; }
+static void place() {
+  static bool placing = false;
+  if (!g_child || !g_parent || g_pip || placing) return;
+  NSRect target = targetRect();
+  if (!NSEqualRects(g_child.frame, target)) {
+    placing = true;
+    @try { [g_child setFrame:target display:YES]; }
+    @finally { placing = false; }
+  }
+}
 
 // Picture-in-picture: the video leaves the Kinoir window and floats, small, above
 // every app and Space. Turning it off puts it back over the window.
@@ -411,12 +440,19 @@ static void attach() {
     if (w != g_parent && [w.title isEqualToString:g_title]) { g_child = w; break; }
   if (!g_child) return;
   @try {
+  allowEmbeddedFrame(g_child);
   disallowTabs(g_parent);
   disallowTabs(g_child);
   g_child.excludedFromWindowsMenu = YES;
   BOOL install = g_ui.window != g_child;
   if (install) {
     [g_ui remove];
+    for (id observer in g_childObserver) [[NSNotificationCenter defaultCenter] removeObserver:observer];
+    NSMutableArray *childObservers = [NSMutableArray array];
+    for (NSString *name in @[NSWindowDidMoveNotification, NSWindowDidResizeNotification])
+      [childObservers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:name object:g_child queue:nil
+        usingBlock:^(NSNotification *) { place(); }]];
+    g_childObserver = childObservers;
     if (previous != g_child) {
       if (previous.parentWindow) [previous.parentWindow removeChildWindow:previous];
       [previous orderOut:nil];
@@ -501,7 +537,9 @@ static napi_value stop(napi_env env) {
   g_mpv = NULL;
   M.set_wakeup_callback(h, NULL, NULL);
   for (id observer in g_resizeObserver) [[NSNotificationCenter defaultCenter] removeObserver:observer];
+  for (id observer in g_childObserver) [[NSNotificationCenter defaultCenter] removeObserver:observer];
   g_resizeObserver = nil;
+  g_childObserver = nil;
   @try {
     [g_ui remove];
     if (g_child) {
@@ -715,7 +753,7 @@ static napi_value Command(napi_env env, napi_callback_info info) {
     g_loadId = (uint64_t)loadId;
     g_entryId = -1;
     g_ready = false;
-    [g_props removeAllObjects];
+    [g_props removeObjectsForKeys:@[@"time-pos", @"duration", @"pause", @"eof-reached", @"media-title", @"track-list"]];
     [g_ui resetFile];
     g_right = 0;
     place();
@@ -744,12 +782,13 @@ static napi_value Pip(napi_env env, napi_callback_info info) {
 // info(): debugging aid — where the video window is.
 static napi_value Info(napi_env env, napi_callback_info) {
   NSString *out = !g_child ? @"no video window" : [NSString stringWithFormat:
-    @"frame=%@ parentFrame=%@ attached=%d onActiveSpace=%d visible=%d level=%ld pip=%d parentFullscreen=%d key=%d childTabs=%lu parentTabs=%lu barHidden=%d topHidden=%d loadId=%llu ready=%d",
+    @"frame=%@ parentFrame=%@ attached=%d onActiveSpace=%d visible=%d level=%ld pip=%d parentFullscreen=%d key=%d childTabs=%lu parentTabs=%lu barHidden=%d topHidden=%d loadId=%llu ready=%d frameMatchesParent=%d parentStyle=%lu childStyle=%lu",
     NSStringFromRect(g_child.frame), NSStringFromRect(g_parent.frame), g_child.parentWindow == g_parent,
     g_child.isOnActiveSpace, g_child.isVisible, (long)g_child.level, g_pip,
     (g_parent.styleMask & NSWindowStyleMaskFullScreen) != 0, g_child.isKeyWindow,
     (unsigned long)g_child.tabGroup.windows.count, (unsigned long)g_parent.tabGroup.windows.count,
-    g_ui.bar.hidden, g_ui.top.hidden, (unsigned long long)g_loadId, g_ready];
+    g_ui.bar.hidden, g_ui.top.hidden, (unsigned long long)g_loadId, g_ready,
+    NSEqualRects(g_child.frame, g_parent.frame), (unsigned long)g_parent.styleMask, (unsigned long)g_child.styleMask];
   NSMutableString *all = [NSMutableString stringWithFormat:@"%@ | windows:", out];
   for (NSWindow *w in NSApp.windows)
     [all appendFormat:@" [%@ '%@' %.0fx%.0f vis=%d]", NSStringFromClass(w.class), w.title, w.frame.size.width, w.frame.size.height, w.isVisible];
