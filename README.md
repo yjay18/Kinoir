@@ -81,6 +81,11 @@ needs a matching module and an available libmpv installation or managed pack.
 Move the pointer to reveal the timeline and playback controls. Series playback
 shows the series title above the season, episode number and episode title.
 **Next** advances the playing series, including while browsing the library in PiP.
+Open the list beside the title to choose a playable episode by season or return
+to the previous available episode. The same menu lists chapters when the file
+contains them. Page Up and Page Down jump to the previous or next chapter.
+Chapter marks appear under the timeline. Hover over it to see the time and
+chapter at the pointer while playback continues.
 At the end of an episode, **Settings → Play the next episode** controls the
 Up Next countdown. Choose 5, 8 (default), or 15 seconds, or choose **Only when
 I choose Play now**. Cancel returns to the episode details. In PiP, the prompt
@@ -100,7 +105,10 @@ Open the gear to adjust playback. Escape closes settings first.
   On upgrade, the first display used inherits the previous rotation. Other
   displays start at 0°, Fit, with both flips off. Choose 0° to use the file’s
   own orientation.
-- **Audio** selects from the file’s audio tracks.
+- **Audio** selects a track and an output device, including HDMI or Bluetooth
+  outputs that mpv reports. **System default** follows the Mac’s output.
+  Adjust **Audio delay** in 50 ms steps to line up sound with a projector.
+  Positive values play the sound later. **Reset** returns the delay to zero.
 - **Subtitles** selects a track or turns captions off, adjusts text size and
   delay, and opens online search. Positive delay shows subtitles later.
 
@@ -152,6 +160,7 @@ npm run build:mpv-embed
 npm run test:mpv-embed # macOS GUI smoke test; requires ffmpeg on PATH (or FFMPEG_PATH)
 npm run test:mpv-embed -- --check-ui  # AppKit controls and rendered pixels, macOS 14.4+
 npm run test:player-flow # slow open, damaged file, Retry, manual and timed Up Next
+npm run test:player-flow -- --check-ui  # switch episodes using the native menu in PiP
 npm run dist           # unsigned local arm64 .app directory
 npm run dist:release   # arm64 + x64 DMG/ZIP release artifacts
 ```
@@ -159,8 +168,9 @@ npm run dist:release   # arm64 + x64 DMG/ZIP release artifacts
 The native smoke test opens a disposable Electron window and generates its own
 clips and temporary app data. It checks episode replacement, fullscreen, PiP,
 pause/resume, EOF and teardown without loading your library. The optional UI
-check uses a four-corner chart to verify rotations and flips, exercises the
-settings controls, and samples the player window after episode changes. With
+check uses a chaptered four-corner chart to verify rotations, flips, seek previews,
+chapter jumps and audio output and delay. It checks episode switches with AppKit’s
+Prefer Tabs set to Always in the test process and samples the video after each switch. With
 two displays connected, it also moves the video and PiP window between them
 and checks the restored picture settings. Keep
 the test window on the active Space for the compositor checks. To run against a

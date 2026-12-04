@@ -36,7 +36,7 @@ NSColor *KinoirPlayerAccent(void) {
   NSButton *_close;
   NSSegmentedControl *_tabs, *_rotation, *_fit;
   NSButton *_horizontal, *_vertical;
-  NSPopUpButton *_speed, *_track, *_scale;
+  NSPopUpButton *_speed, *_track, *_scale, *_output;
   NSStepper *_delay;
   NSScrollView *_scroll;
   FlippedSettingsContent *_body;
@@ -139,26 +139,37 @@ NSColor *KinoirPlayerAccent(void) {
     _track.action = @selector(pickTrack:);
     [self addRow:_track.accessibilityLabel value:_track];
     [self refreshProperty:@"track-list"];
-    if (!audio) {
+    if (audio) {
+      _output = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+      _output.accessibilityLabel = @"Audio output";
+      _output.target = self;
+      _output.action = @selector(pickOutput:);
+      [self addRow:@"Output" value:_output];
+      [self refreshOutputs];
+    } else {
       _scale = [self choices:@[@0.75, @1, @1.25, @1.5, @2, @3] suffix:@"%" label:@"Subtitle size"];
       [self addRow:@"Text size" value:_scale];
-      _delayValue = [NSTextField labelWithString:@""];
-      _delayValue.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium];
-      _delay = [NSStepper new];
-      _delay.minValue = -3600;
-      _delay.maxValue = 3600;
-      _delay.increment = 0.25;
-      _delay.valueWraps = NO;
-      _delay.accessibilityLabel = @"Subtitle delay in seconds";
-      _delay.target = self;
-      _delay.action = @selector(changeDelay:);
-      NSStackView *timing = [NSStackView stackViewWithViews:@[_delayValue, _delay]];
-      timing.spacing = 10;
-      [self addRow:@"Delay" value:timing];
+      [self refreshProperty:@"sub-scale"];
+    }
+    _delayValue = [NSTextField labelWithString:@""];
+    _delayValue.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium];
+    _delay = [NSStepper new];
+    _delay.minValue = -3600;
+    _delay.maxValue = 3600;
+    _delay.increment = audio ? 0.05 : 0.25;
+    _delay.valueWraps = NO;
+    _delay.accessibilityLabel = audio ? @"Audio delay in seconds" : @"Subtitle delay in seconds";
+    _delay.target = self;
+    _delay.action = @selector(changeDelay:);
+    NSButton *reset = [NSButton buttonWithTitle:@"Reset" target:self action:@selector(resetDelay:)];
+    reset.accessibilityLabel = audio ? @"Reset audio delay" : @"Reset subtitle delay";
+    NSStackView *timing = [NSStackView stackViewWithViews:@[_delayValue, _delay, reset]];
+    timing.spacing = 8;
+    [self addRow:audio ? @"Audio delay" : @"Delay" value:timing];
+    [self refreshProperty:audio ? @"audio-delay" : @"sub-delay"];
+    if (!audio) {
       NSButton *search = [NSButton buttonWithTitle:@"Find subtitles online…" target:self action:@selector(findSubtitles:)];
       [self addRow:@"" value:search];
-      [self refreshProperty:@"sub-scale"];
-      [self refreshProperty:@"sub-delay"];
     }
   }
   self.needsLayout = YES;
@@ -199,7 +210,12 @@ NSColor *KinoirPlayerAccent(void) {
 - (void)pickValue:(NSPopUpButton *)p {
   _command(@[@"set", p == _speed ? @"speed" : @"sub-scale", [p.selectedItem.representedObject stringValue]]);
 }
-- (void)changeDelay:(NSStepper *)s { _command(@[@"set", @"sub-delay", @(s.doubleValue).stringValue]); }
+- (void)changeDelay:(NSStepper *)s {
+  _command(@[@"set", _tabs.selectedSegment == 1 ? @"audio-delay" : @"sub-delay",
+             [NSString stringWithFormat:@"%.2f", s.doubleValue]]);
+}
+- (void)resetDelay:(id)sender { _delay.doubleValue = 0; [self changeDelay:_delay]; }
+- (void)pickOutput:(NSPopUpButton *)p { _command(@[@"set", @"audio-device", p.selectedItem.representedObject]); }
 - (void)pickTrack:(NSPopUpButton *)p {
   _command(@[@"set", _tabs.selectedSegment == 1 ? @"aid" : @"sid", p.selectedItem.representedObject]);
 }
@@ -232,6 +248,29 @@ NSColor *KinoirPlayerAccent(void) {
   [_track selectItem:selected ?: _track.itemArray.firstObject];
 }
 
+- (void)refreshOutputs {
+  [_output removeAllItems];
+  [_output addItemWithTitle:@"System default"];
+  _output.lastItem.representedObject = @"auto";
+  for (NSDictionary *device in _properties[@"audio-device-list"]) {
+    NSString *name = device[@"name"];
+    if (!name.length || [name isEqual:@"auto"]) continue;
+    NSString *label = device[@"description"];
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:label.length ? label : name action:nil keyEquivalent:@""];
+    item.representedObject = name;
+    [_output.menu addItem:item];
+  }
+  NSString *current = _properties[@"audio-device"] ?: @"auto";
+  NSInteger index = [_output indexOfItemWithRepresentedObject:current];
+  if (index < 0) {
+    [_output addItemWithTitle:[NSString stringWithFormat:@"%@ (unavailable)", current]];
+    _output.lastItem.representedObject = current;
+    index = _output.numberOfItems - 1;
+  }
+  [_output selectItemAtIndex:index];
+  _output.toolTip = _output.titleOfSelectedItem;
+}
+
 - (void)refreshProperty:(NSString *)name {
   id v = _properties[name];
   NSInteger tab = _tabs.selectedSegment;
@@ -260,9 +299,12 @@ NSColor *KinoirPlayerAccent(void) {
       i = p.numberOfItems - 1;
     }
     [p selectItemAtIndex:i];
-  } else if (tab == 2 && [name isEqual:@"sub-delay"]) {
+  } else if ((tab == 1 && [name isEqual:@"audio-delay"]) || (tab == 2 && [name isEqual:@"sub-delay"])) {
     _delay.doubleValue = [v doubleValue];
-    _delayValue.stringValue = [NSString stringWithFormat:@"%+.2f s", [v doubleValue]];
+    _delayValue.stringValue = tab == 1 ? [NSString stringWithFormat:@"%+.0f ms", 1000 * [v doubleValue]]
+                                       : [NSString stringWithFormat:@"%+.2f s", [v doubleValue]];
+  } else if (tab == 1 && ([name isEqual:@"audio-device-list"] || [name isEqual:@"audio-device"])) {
+    [self refreshOutputs];
   } else if (tab != 0 && [name isEqual:@"track-list"]) [self refreshTracks];
 }
 @end

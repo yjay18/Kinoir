@@ -95,6 +95,21 @@ static NSString *stringArg(napi_env env, napi_value value) {
   return [NSString stringWithUTF8String:str];
 }
 
+static napi_value hoverTimeline(napi_env env, napi_callback_info info) {
+  size_t count = 1; napi_value arg;
+  napi_get_cb_info(env, info, &count, &arg, NULL, NULL);
+  NSWindow *w = videoWindow();
+  NSControl *slider = findControl(w.contentView, @"Playback position");
+  if (!slider) { napi_throw_error(env, NULL, "Missing timeline"); return NULL; }
+  double fraction = 0;
+  napi_get_value_double(env, arg, &fraction);
+  NSPoint location = [slider convertPoint:NSMakePoint(NSWidth(slider.bounds) * fraction, NSMidY(slider.bounds)) toView:nil];
+  NSEvent *event = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:location modifierFlags:0 timestamp:0
+    windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
+  [slider mouseMoved:event];
+  return NULL;
+}
+
 static napi_value control(napi_env env, napi_callback_info info) {
   size_t count = 2;
   napi_value args[2], result;
@@ -121,6 +136,31 @@ static napi_value control(napi_env env, napi_callback_info info) {
       while (index < segments.segmentCount && ![[segments labelForSegment:index] isEqual:value]) index++;
       if (index == segments.segmentCount) { napi_throw_error(env, NULL, "Unknown segment"); return NULL; }
       segments.selectedSegment = index;
+    } else if (popup.pullsDown) {
+      uint32_t length = 0;
+      napi_get_array_length(env, args[1], &length);
+      NSMenu *menu = popup.menu;
+      // Open the real pull-down so AppKit requests its contents. Close tracking
+      // before dispatching the chosen item's normal action on the main thread.
+      NSTimer *dismiss = [NSTimer timerWithTimeInterval:0.25 repeats:NO block:^(NSTimer *) { [menu cancelTracking]; }];
+      [NSRunLoop.mainRunLoop addTimer:dismiss forMode:NSRunLoopCommonModes];
+      [popup performClick:nil];
+      [dismiss invalidate];
+      NSMenuItem *item = nil;
+      for (uint32_t i = 0; i < length; ++i) {
+        napi_value title;
+        napi_get_element(env, args[1], i, &title);
+        NSString *name = stringArg(env, title);
+        item = [menu itemWithTitle:name];
+        if (!item) {
+          NSString *error = [NSString stringWithFormat:@"Missing menu item %@ in %@", name, [menu.itemArray valueForKey:@"title"]];
+          napi_throw_error(env, NULL, error.UTF8String); return NULL;
+        }
+        if (i + 1 < length) menu = item.submenu;
+      }
+      if (!item.enabled || !item.action) { napi_throw_error(env, NULL, "Missing or disabled navigation item"); return NULL; }
+      [menu performActionForItemAtIndex:[menu indexOfItem:item]];
+      return NULL;
     } else if (popup) {
       if (![popup itemWithTitle:value]) { napi_throw_error(env, NULL, "Missing menu item"); return NULL; }
       [popup selectItemWithTitle:value];
@@ -144,16 +184,25 @@ static napi_value restorePictureDefaults(napi_env env, napi_callback_info info) 
   return NULL;
 }
 
-NAPI_MODULE_INIT() {
+static napi_value setupPictureDefaults(napi_env env, napi_callback_info info) {
   NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
   originalPictureDefaults = [defaults persistentDomainForName:NSBundle.mainBundle.bundleIdentifier];
   [defaults removeObjectForKey:@"KinoirDisplayProfiles"];
   [defaults setInteger:90 forKey:@"KinoirVideoRotation"];
+  return NULL;
+}
+
+NAPI_MODULE_INIT() {
+  napi_value preference;
+  napi_get_boolean(env, NSWindow.userTabbingPreference == NSWindowUserTabbingPreferenceAlways, &preference);
+  napi_set_named_property(env, exports, "prefersTabsAlways", preference);
   napi_property_descriptor p[] = {
     {"capture", NULL, capture, NULL, NULL, NULL, napi_default, NULL},
     {"control", NULL, control, NULL, NULL, NULL, napi_default, NULL},
+    {"hoverTimeline", NULL, hoverTimeline, NULL, NULL, NULL, napi_default, NULL},
     {"movePipToDisplay", NULL, movePipToDisplay, NULL, NULL, NULL, napi_default, NULL},
-    {"restorePictureDefaults", NULL, restorePictureDefaults, NULL, NULL, NULL, napi_default, NULL}
+    {"restorePictureDefaults", NULL, restorePictureDefaults, NULL, NULL, NULL, napi_default, NULL},
+    {"setupPictureDefaults", NULL, setupPictureDefaults, NULL, NULL, NULL, napi_default, NULL}
   };
   napi_define_properties(env, exports, sizeof(p) / sizeof(p[0]), p);
   return exports;

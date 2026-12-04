@@ -93,6 +93,30 @@ async function checkFlow() {
   await wait("Boolean(document.querySelector('.hero-detail'))");
   assert.equal(await evaluate("JSON.parse(localStorage.getItem('kinoir:settings')).upNextSeconds"), 5);
   console.log('Player flow passed: slow library lookup, decoder error, Retry, manual and five-second advance, return to episode details.');
+  if (process.argv.includes('--check-ui')) {
+    const ui = require('./smoke-player-settings').buildWindowHelper(tmp);
+    const player = require(path.join(root, 'electron/mpvembed'));
+    await click(firstEpisode);
+    await wait(loaded + ' === 5');
+    player.command(['set', 'pause', 'yes']);
+    ui.control('Picture in picture', 'click');
+    await wait("window.flowEvents.some(e => e.type === 'pip' && e.value)");
+    ui.control('Episodes and chapters', ['Season 1', 'S1 · E2 — Focus']);
+    await wait(loaded + ' === 6');
+    player.command(['set', 'pause', 'yes']);
+    assert.match(player.command(['__info']), /pip=1/);
+    ui.control('Episodes and chapters', ['Previous episode']);
+    await wait(loaded + ' === 7');
+    player.command(['set', 'pause', 'yes']);
+    assert.match(player.command(['__info']), /pip=1/);
+    assert.throws(() => ui.control('Episodes and chapters', ['Previous episode']), /disabled/);
+    assert.throws(() => ui.control('Episodes and chapters', ['Chapters']), /Missing menu item/);
+    const selections = await evaluate("window.flowEvents.filter(e => e.type === 'episode').map(e => [e.s, e.e])");
+    assert.deepEqual(selections, [[0, 1], [0, 0]]);
+    ui.control('Back to Kinoir', 'click');
+    await wait("window.flowEvents.some(e => e.type === 'back')");
+    console.log('The native episode picker and Previous opened both files in the floating player.');
+  }
 }
 
 app.on('quit', () => fs.rmSync(tmp, { recursive: true, force: true }));

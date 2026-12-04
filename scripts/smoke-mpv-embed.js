@@ -48,7 +48,7 @@ function waitFor(check, label) {
 function eventFor(id, type) {
   return waitFor(() => {
     assert.ok(!events.some(e => e.requestId === id && e.type === 'error'), 'native playback error for ' + id);
-    return events.find(e => e.requestId === id && e.type === type);
+    return events.find(e => e.requestId === id && (typeof type === 'string' ? e.type === type : type.test(e.type)));
   }, type + ' for ' + id);
 }
 
@@ -63,7 +63,11 @@ app.whenReady().then(async () => {
   let win, ui, expectedRotation;
   try {
     const settings = process.argv.includes('--check-ui') && require('./smoke-player-settings');
-    if (settings) ui = settings.buildWindowHelper(tmp);
+    if (settings) {
+      ui = settings.buildWindowHelper(tmp);
+      ui.setupPictureDefaults();
+      assert.equal(ui.prefersTabsAlways, true, 'AppKit Prefer tabs is Always in the smoke process');
+    }
     const clips = ['640x360', '320x480'].map((size, i) => {
       const file = path.join(tmp, 'episode-' + i + '.mp4');
       execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
@@ -78,7 +82,7 @@ app.whenReady().then(async () => {
       console.log('Attached displays for profile checks:', screen.getAllDisplays().length);
       await settings.checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached, waitFor });
       expectedRotation = 'rotation-90';
-      console.log('Player settings passed: rotations, flips, fit/fill, saved display profile, speed, tracks, subtitles and compact PiP.');
+      console.log('Player settings passed, including chapter jumps, seek preview, episode navigation, audio output and delay.');
     }
     const play = async (id, index) => {
       assert.equal(await player.play(win, clips[index], { requestId: id, title: 'Test ' + id }, '', onEvent), true);

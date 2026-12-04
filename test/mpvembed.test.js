@@ -69,6 +69,20 @@ function player() {
   };
 }
 
+test('episode selections are bound to the menu load and a playable coordinate', async () => {
+  const p = player();
+  const series = { s: 0, e: 0, seasons: [{ name: 'Season 1', episodes: ['First', null, 'Last'] }] };
+  await p.play(12, { series });
+  p.emit('file-loaded');
+  await p.play(13, { series });
+  p.emit('file-loaded');
+  for (const message of ['episode:1:0:2', 'episode:2:0:1', 'episode:2:0:20', 'episode:2:-1:2', 'episode:2:0:2:extra'])
+    p.emit('message', message);
+  assert.equal(p.events.length, 0);
+  p.emit('message', 'episode:2:0:2');
+  assert.deepEqual({ ...p.events[0] }, { type: 'episode', s: 0, e: 2, requestId: 13 });
+});
+
 test('reusing a loaded engine rejects old callbacks, old load IDs and pre-load progress/EOF', async () => {
   const p = player();
   assert.equal(await p.play(10), true);

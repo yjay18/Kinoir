@@ -6,6 +6,7 @@
    call on the main thread can deadlock with mpv's window setup, which needs it. */
 #import <Cocoa/Cocoa.h>
 #import "PlayerSettings.h"
+#import "PlayerNavigation.h"
 #import "DisplayProfile.h"
 #import <objc/runtime.h>
 #include <dlfcn.h>
@@ -52,6 +53,7 @@ static void cmd(NSArray<NSString *> *args) {
 
 static NSMutableDictionary *g_props = nil;   // latest mpv values, available when controls are attached
 static NSString *g_episode = nil, *g_shaderDirectory = nil;
+static NSDictionary *g_series = nil;
 static NSString *g_displayID = nil;
 static unsigned g_flipMask = 0;
 static void setPicture(NSString *key, NSNumber *value);
@@ -61,17 +63,19 @@ static NSString *clockText(double t) {
                    : [NSString stringWithFormat:@"%d:%02d", s / 60, s % 60];
 }
 
-@interface KinoirControls : NSObject
-@property(strong) KinoirPlayerPanel *bar, *top;
+@interface KinoirControls : NSObject <NSMenuDelegate>
+@property(strong) KinoirPlayerPanel *bar, *top, *preview;
 @property(strong) KinoirPlayerSettings *settings;
 @property(strong) NSButton *play, *back10, *fwd10, *mute, *gear, *pip, *next, *close;
-@property(strong) NSSlider *seek, *volume;
-@property(strong) NSTextField *elapsed, *remaining, *title, *episode;
+@property(strong) NSSlider *volume;
+@property(strong) KinoirTimeline *seek;
+@property(strong) NSPopUpButton *navigation;
+@property(strong) NSTextField *elapsed, *remaining, *title, *episode, *previewLabel;
 @property(strong) NSTimer *hideTimer;
 @property(strong) id monitor, resizeObserver;
 @property(weak) NSWindow *window;
 @property(weak) NSResponder *videoResponder;
-@property BOOL dragging, hasNext;
+@property BOOL dragging, hasNext, navigationDirty;
 @property NSUInteger visibility;
 @property double duration;
 @end
@@ -137,9 +141,18 @@ static NSString *clockText(double t) {
   self.next = [self button:@"forward.end.fill" size:15 action:@selector(playNext:) tip:@"Next episode" in:self.bar];
   self.elapsed = [self label:NSTextAlignmentLeft in:self.bar];
   self.remaining = [self label:NSTextAlignmentRight in:self.bar];
-  self.seek = [self slider:@selector(seekChanged:) in:self.bar];
-
+  self.seek = [KinoirTimeline sliderWithValue:0 minValue:0 maxValue:1 target:self action:@selector(seekChanged:)];
+  self.seek.trackFillColor = KinoirPlayerAccent();
+  self.seek.continuous = YES;
+  self.seek.refusesFirstResponder = YES;
   self.seek.accessibilityLabel = @"Playback position";
+  [self.bar addSubview:self.seek];
+  self.preview = [KinoirPlayerPanel new];
+  self.preview.layer.cornerRadius = 9;
+  self.preview.hidden = YES;
+  [root addSubview:self.preview];
+  self.previewLabel = [self label:NSTextAlignmentCenter in:self.preview];
+  self.previewLabel.accessibilityLabel = @"Seek preview";
   self.close = [self button:@"chevron.left" size:14 action:@selector(goBack:) tip:@"Back to Kinoir" in:self.top];
   self.title = [self label:NSTextAlignmentLeft in:self.top];
   self.title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
@@ -148,9 +161,23 @@ static NSString *clockText(double t) {
   self.episode = [self label:NSTextAlignmentLeft in:self.top];
   self.episode.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
   self.episode.textColor = KinoirPlayerAccent();
+  self.navigation = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
+  self.navigation.bordered = NO;
+  self.navigation.refusesFirstResponder = YES;
+  self.navigation.accessibilityLabel = self.navigation.toolTip = @"Episodes and chapters";
+  [self.navigation addItemWithTitle:@""];
+  self.navigation.itemArray.firstObject.image = [self symbol:@"list.bullet" size:17];
+  self.navigation.imagePosition = NSImageOnly;
+  ((NSPopUpButtonCell *)self.navigation.cell).arrowPosition = NSPopUpNoArrow;
+  self.navigation.menu.delegate = self;
+  [self.top addSubview:self.navigation];
+  [self chaptersChanged];
 
-  [self layout];
   __weak KinoirControls *me = self;
+  self.seek.hover = ^(NSEvent *event) {
+    if (event) { [me show]; [me updatePreview:event.locationInWindow]; }
+    else if (!me.dragging) me.preview.hidden = YES;
+  };
   self.resizeObserver = [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidResizeNotification
     object:w queue:nil usingBlock:^(NSNotification *) { [me layout]; }];
   w.acceptsMouseMovedEvents = YES;
@@ -216,13 +243,17 @@ static NSString *clockText(double t) {
 
   self.episode.stringValue = g_episode ?: @"";
   self.episode.hidden = !self.episode.stringValue.length;
+  self.navigation.hidden = ![g_series[@"seasons"] count] && !self.seek.chapters.count;
+  CGFloat navW = self.navigation.hidden ? 0 : 38;
   CGFloat textW = MAX(self.title.intrinsicContentSize.width, self.episode.intrinsicContentSize.width);
-  CGFloat topW = MIN(MAX(1, NSWidth(b) - 2 * margin), MIN(490, MAX(95, textW + 70)));
+  CGFloat topW = MIN(MAX(1, NSWidth(b) - 2 * margin), MIN(490, MAX(95, textW + 70 + navW)));
   CGFloat topH = self.episode.hidden ? 44 : 58;
   self.top.frame = NSMakeRect(margin, NSHeight(b) - margin - topH, topW, topH);
   self.close.frame = NSMakeRect(4, (topH - 38) / 2, 40, 38);
-  self.title.frame = NSMakeRect(48, self.episode.hidden ? 11 : 27, MAX(1, topW - 60), 22);
-  self.episode.frame = NSMakeRect(49, 9, MAX(1, topW - 61), 16);
+  self.title.frame = NSMakeRect(48, self.episode.hidden ? 11 : 27, MAX(1, topW - 60 - navW), 22);
+  self.episode.frame = NSMakeRect(49, 9, MAX(1, topW - 61 - navW), 16);
+  self.navigation.frame = NSMakeRect(topW - navW - 4, (topH - 34) / 2, navW, 34);
+  self.preview.hidden = YES;
 
   if (self.settings) {
     CGFloat width = MIN(384, NSWidth(b) - 2 * margin);
@@ -252,6 +283,7 @@ static NSString *clockText(double t) {
     return;
   }
   NSUInteger visibility = ++self.visibility;
+  self.preview.hidden = YES;
   [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
     context.duration = 0.2;
     self.bar.animator.alphaValue = 0;
@@ -273,6 +305,7 @@ static NSString *clockText(double t) {
   self.monitor = nil; self.resizeObserver = nil;
   [self.bar removeFromSuperview];
   [self.top removeFromSuperview];
+  [self.preview removeFromSuperview];
 }
 
 - (void)resetFile {
@@ -281,6 +314,7 @@ static NSString *clockText(double t) {
   self.duration = 0;
   self.seek.doubleValue = 0;
   self.seek.maxValue = 1;
+  [self chaptersChanged];
   self.title.stringValue = @"";
   [self setTime:0];
   [self show];
@@ -295,12 +329,59 @@ static NSString *clockText(double t) {
 - (void)playNext:(id)sender { cmd(@[@"script-message", @"kinoir", @"next"]); }
 - (void)goBack:(id)sender { cmd(@[@"script-message", @"kinoir", @"back"]); }
 
+- (void)chaptersChanged {
+  self.seek.chapters = g_props[@"chapter-list"];
+  self.seek.needsDisplay = YES;
+  self.navigationDirty = YES;
+  [self layout];
+}
+
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+  if (!self.navigationDirty) return;
+  self.navigationDirty = NO;
+  KinoirFillNavigation(menu, g_series, self.seek.chapters, [g_props[@"chapter"] ?: @(-1) integerValue],
+                       g_loadId, self, @selector(navigate:));
+}
+
+- (void)navigate:(NSMenuItem *)item {
+  NSArray *choice = item.representedObject;
+  if (!g_ready || [choice.firstObject unsignedLongLongValue] != g_loadId) return;
+  if (choice.count == 2) cmd(@[@"set", @"chapter", [choice[1] stringValue]]);
+  if (choice.count == 3)
+    cmd(@[@"script-message", @"kinoir", [NSString stringWithFormat:@"episode:%@:%@:%@", choice[0], choice[1], choice[2]]]);
+}
+
+- (void)updatePreview:(NSPoint)location {
+  NSPoint p = [self.seek convertPoint:location fromView:nil];
+  if (self.duration <= 0 || self.settings || (!self.dragging && !NSPointInRect(p, self.seek.bounds))) {
+    self.preview.hidden = YES;
+    return;
+  }
+  double time = [self.seek timeAtX:p.x];
+  NSString *title = nil;
+  for (NSInteger i = (NSInteger)self.seek.chapters.count - 1; i >= 0; --i) {
+    NSDictionary *chapter = self.seek.chapters[i];
+    if ([chapter[@"time"] doubleValue] > time) continue;
+    title = KinoirChapterTitle(chapter, i);
+    break;
+  }
+  self.previewLabel.stringValue = title ? [NSString stringWithFormat:@"%@  ·  %@", clockText(time), title] : clockText(time);
+  NSView *root = self.window.contentView;
+  CGFloat width = MIN(self.previewLabel.intrinsicContentSize.width + 24, MAX(1, NSWidth(self.bar.frame)));
+  CGFloat x = [root convertPoint:location fromView:nil].x - width / 2;
+  self.preview.frame = NSMakeRect(MAX(NSMinX(self.bar.frame), MIN(x, NSMaxX(self.bar.frame) - width)),
+                                  NSMaxY(self.bar.frame) + 4, width, 28);
+  self.previewLabel.frame = NSMakeRect(9, 5, width - 18, 18);
+  self.preview.hidden = NO;
+}
+
 - (void)seekChanged:(NSSlider *)s {
   NSEventType t = NSApp.currentEvent.type;
   self.dragging = t == NSEventTypeLeftMouseDown || t == NSEventTypeLeftMouseDragged;
   // Fast keyframe jumps while dragging, an exact seek on release.
   cmd(@[@"seek", [NSString stringWithFormat:@"%.2f", s.doubleValue], self.dragging ? @"absolute+keyframes" : @"absolute"]);
   [self setTime:s.doubleValue];
+  if (self.dragging) [self updatePreview:NSApp.currentEvent.locationInWindow];
 }
 
 - (void)closeSettings {
@@ -333,6 +414,7 @@ static NSString *clockText(double t) {
 - (void)property:(const char *)name number:(double)v {
   if (!strcmp(name, "time-pos")) { if (!self.dragging) { self.seek.doubleValue = v; [self setTime:v]; } }
   else if (!strcmp(name, "duration")) { self.duration = v; self.seek.maxValue = MAX(1, v); [self setTime:self.seek.doubleValue]; }
+  else if (!strcmp(name, "chapter")) self.navigationDirty = YES;
   else if (!strcmp(name, "volume")) self.volume.doubleValue = v;
   else if (!strcmp(name, "pause")) self.play.image = [self symbol:v ? @"play.fill" : @"pause.fill" size:22];
   else if (!strcmp(name, "mute")) self.mute.image = [self symbol:v ? @"speaker.slash.fill" : @"speaker.wave.2.fill" size:16];
@@ -625,6 +707,7 @@ static napi_value stop(napi_env env) {
   g_child = nil;
   g_props = nil;
   g_episode = nil;
+  g_series = nil;
   g_shaderDirectory = nil;
   g_displayID = nil;
   g_flipMask = 0;
@@ -665,16 +748,17 @@ static void emit(napi_env env, const char *type, napi_value value) {
 }
 
 static void observeFile() {
-  for (const char *name : {"time-pos", "duration"})
+  for (const char *name : {"time-pos", "duration", "chapter"})
     M.observe_property(g_mpv, g_loadId, name, MPV_FORMAT_DOUBLE);
   for (const char *name : {"pause", "eof-reached", "paused-for-cache"})
     M.observe_property(g_mpv, g_loadId, name, MPV_FORMAT_FLAG);
   M.observe_property(g_mpv, g_loadId, "media-title", MPV_FORMAT_STRING);
   M.observe_property(g_mpv, g_loadId, "track-list", MPV_FORMAT_NODE);
+  M.observe_property(g_mpv, g_loadId, "chapter-list", MPV_FORMAT_NODE);
   M.observe_property(g_mpv, g_loadId, "video-out-params/rotate", MPV_FORMAT_DOUBLE);
 }
 
-// The track picker uses the scalar fields of each track.
+// mpv exposes tracks, audio devices and chapters as arrays of property maps.
 static NSArray *propertyEntries(mpv_node *node) {
   NSMutableArray *entries = [NSMutableArray array];
   if (node->format != MPV_FORMAT_NODE_ARRAY) return entries;
@@ -687,6 +771,7 @@ static NSArray *propertyEntries(mpv_node *node) {
       const mpv_node &value = entry.u.list->values[j];
       if (value.format == MPV_FORMAT_STRING) fields[key] = [NSString stringWithUTF8String:value.u.string];
       else if (value.format == MPV_FORMAT_INT64) fields[key] = @(value.u.int64);
+      else if (value.format == MPV_FORMAT_DOUBLE) fields[key] = @(value.u.double_);
       else if (value.format == MPV_FORMAT_FLAG) fields[key] = @(value.u.flag);
     }
     [entries addObject:fields];
@@ -721,6 +806,7 @@ static void drain(napi_env env, napi_value, void *, void *) {
       NSString *key = [NSString stringWithUTF8String:p->name];
       if (p->format == MPV_FORMAT_NODE) {
         g_props[key] = propertyEntries((mpv_node *)p->data);
+        if ([key isEqual:@"chapter-list"]) [g_ui chaptersChanged];
         [g_ui.settings refreshProperty:key];
         continue;
       }
@@ -740,6 +826,7 @@ static void drain(napi_env env, napi_value, void *, void *) {
         if (p->format == MPV_FORMAT_STRING) {
           g_props[key] = [NSString stringWithUTF8String:*(char **)p->data ?: ""] ?: @"";
           [g_ui property:p->name text:*(char **)p->data];
+          [g_ui.settings refreshProperty:key];
         }
         continue;
       }
@@ -747,6 +834,14 @@ static void drain(napi_env env, napi_value, void *, void *) {
     } else if (ev->event_id == MPV_EVENT_CLIENT_MESSAGE) {
       mpv_event_client_message *m = (mpv_event_client_message *)ev->data;
       if (m->num_args < 2 || strcmp(m->args[0], "kinoir")) continue;
+      if (!strcmp(m->args[1], "chapter-step")) {
+        if (m->num_args == 4 && g_ready && strtoull(m->args[2], NULL, 10) == g_loadId) {
+          NSInteger chapter = [g_props[@"chapter"] ?: @(-1) integerValue] + atoi(m->args[3]);
+          if (chapter >= 0 && chapter < (NSInteger)[g_props[@"chapter-list"] count])
+            cmd(@[@"set", @"chapter", @(chapter).stringValue]);
+        }
+        continue;
+      }
       napi_create_string_utf8(env, m->args[1], NAPI_AUTO_LENGTH, &v);
       emit(env, "message", v);
     } else if (ev->event_id == MPV_EVENT_COMMAND_REPLY) {
@@ -843,7 +938,9 @@ static napi_value Start(napi_env env, napi_callback_info info) {
   g_ready = false;
   M.observe_property(h, 0, "vo-configured", MPV_FORMAT_FLAG);
   M.observe_property(h, 0, "mute", MPV_FORMAT_FLAG);
-  for (const char *name : {"volume", "video-rotate", "panscan", "speed", "sub-scale", "sub-delay"})
+  M.observe_property(h, 0, "audio-device-list", MPV_FORMAT_NODE);
+  M.observe_property(h, 0, "audio-device", MPV_FORMAT_STRING);
+  for (const char *name : {"volume", "video-rotate", "panscan", "speed", "sub-scale", "sub-delay", "audio-delay"})
     M.observe_property(h, 0, name, MPV_FORMAT_DOUBLE);
   M.set_wakeup_callback(h, wakeup, NULL);
   return NULL;
@@ -864,7 +961,7 @@ static napi_value Command(napi_env env, napi_callback_info info) {
     g_loadId = (uint64_t)loadId;
     g_entryId = -1;
     g_ready = false;
-    [g_props removeObjectsForKeys:@[@"time-pos", @"duration", @"pause", @"eof-reached", @"media-title", @"track-list", @"video-out-params/rotate"]];
+    [g_props removeObjectsForKeys:@[@"time-pos", @"duration", @"pause", @"eof-reached", @"media-title", @"track-list", @"chapter-list", @"chapter", @"video-out-params/rotate"]];
     [g_ui resetFile];
     g_right = 0;
     place();
@@ -929,13 +1026,29 @@ static napi_value Snapshot(napi_env env, napi_callback_info info) {
   return NULL;
 }
 
-// The episode label and Next availability belong to the incoming file.
+// Only display labels and coordinates cross the native episode-menu boundary.
 static napi_value SetNext(napi_env env, napi_callback_info info) {
-  size_t argc = 2; napi_value a[2];
+  size_t argc = 3; napi_value a[3];
   napi_get_cb_info(env, info, &argc, a, NULL, NULL);
   if (argc) napi_get_value_bool(env, a[0], &g_hasNext);
   g_episode = argc > 1 ? [NSString stringWithUTF8String:str(env, a[1]).c_str()] : nil;
-  if (g_ui) { g_ui.hasNext = g_hasNext; [g_ui layout]; }
+  g_series = nil;
+  if (argc > 2) {
+    std::string json = str(env, a[2]);
+    if (!json.empty()) {
+      NSData *data = [NSData dataWithBytes:json.data() length:json.size()];
+      NSDictionary *series = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+      if ([series isKindOfClass:NSDictionary.class] && [series[@"seasons"] isKindOfClass:NSArray.class] &&
+          [series[@"s"] isKindOfClass:NSNumber.class] && [series[@"e"] isKindOfClass:NSNumber.class]) {
+        BOOL valid = YES;
+        for (NSDictionary *season in series[@"seasons"])
+          if (![season isKindOfClass:NSDictionary.class] || ![season[@"name"] isKindOfClass:NSString.class] ||
+              ![season[@"episodes"] isKindOfClass:NSArray.class]) { valid = NO; break; }
+        if (valid) g_series = series;
+      }
+    }
+  }
+  if (g_ui) { g_ui.hasNext = g_hasNext; g_ui.navigationDirty = YES; [g_ui layout]; }
   return NULL;
 }
 

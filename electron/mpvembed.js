@@ -127,7 +127,7 @@ function leaveNativeFullScreen(win) {
 }
 
 // Returns false if superseded or stopped while waiting for teardown/fullscreen.
-async function play(win, file, { title = '', start = 0, pip = false, hasNext = false, requestId, episode = '' } = {}, packsRoot, onEvent) {
+async function play(win, file, { title = '', start = 0, pip = false, hasNext = false, requestId, episode = '', series } = {}, packsRoot, onEvent) {
   if (process.platform !== 'darwin' || !load()) throw new Error('embedded player is not built');
   const libs = libPaths(packsRoot);
   if (!libs.length) throw new Error('mpv is not installed');
@@ -190,6 +190,12 @@ async function play(win, file, { title = '', start = 0, pip = false, hasNext = f
         if (current.pip) setPip(false);
         else if (win.isSimpleFullScreen()) leaveFullScreen(win);
         else enterFullScreen(win);
+      } else if (type === 'message' && value.startsWith('episode:')) {
+        const match = /^episode:(\d+):(\d+):(\d+)$/.exec(value);
+        if (match && Number(match[1]) === current.id) {
+          const s = Number(match[2]), e = Number(match[3]);
+          if (typeof series?.seasons?.[s]?.episodes?.[e] === 'string') emit({ type: 'episode', s, e });
+        }
       } else if (type === 'message') emit({ type: value });
       else if (type === 'error' && !current.ended) {
         current.ended = true;
@@ -205,11 +211,13 @@ async function play(win, file, { title = '', start = 0, pip = false, hasNext = f
       }
     }, ['deband=yes'], path.join(__dirname.replace('/app.asar/electron', '/app.asar.unpacked/electron'), 'shaders'));
     open = true;
-    addon.setNext(Boolean(hasNext), episode);
+    addon.setNext(Boolean(hasNext), episode, series ? JSON.stringify(series) : '');
     setPip(pip);
     if (!pip) enterFullScreen(win);
     for (const [message, keys] of Object.entries(KEYS))
       for (const key of keys) addon.command(['keybind', key, 'script-message kinoir ' + message]);
+    for (const [key, step] of [['PGUP', -1], ['PGDWN', 1]])
+      addon.command(['keybind', key, `script-message kinoir chapter-step ${current.id} ${step}`]);
     addon.command(['loadfile', file, 'replace', '-1', loadOptions(file, title, start)], current.id);
     return true;
   } catch (error) {

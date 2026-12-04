@@ -10,5 +10,5 @@ MPV_INC="${MPV_INCLUDE:-$(brew --prefix 2>/dev/null)/include}"
 mkdir -p electron/native
 clang++ -std=c++17 -O2 -fobjc-arc -bundle -undefined dynamic_lookup \
   -I"$NODE_INC" -I"$MPV_INC" -framework Cocoa -framework QuartzCore -framework CoreGraphics \
-  native/mpv-embed.mm native/PlayerSettings.mm native/DisplayProfile.mm -o electron/native/kinoir_mpv.node
+  native/mpv-embed.mm native/PlayerSettings.mm native/PlayerNavigation.mm native/DisplayProfile.mm -o electron/native/kinoir_mpv.node
 echo "Built electron/native/kinoir_mpv.node"

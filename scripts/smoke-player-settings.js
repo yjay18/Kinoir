@@ -48,11 +48,15 @@ function makeChart(tmp) {
   const file = path.join(tmp, 'alignment.mkv');
   const subtitle = path.join(tmp, 'captions.srt');
   fs.writeFileSync(subtitle, '1\n00:00:20,000 --> 00:00:25,000\nAlignment check\n');
+  const chapters = path.join(tmp, 'chapters.ffmeta');
+  fs.writeFileSync(chapters, ';FFMETADATA1\n' + [[0, 7, 'Opening'], [7, 24, 'Alignment'], [24, 35, 'Credits']]
+    .map(([start, end, title]) => '[CHAPTER]\nTIMEBASE=1/1\nSTART=' + start + '\nEND=' + end + '\ntitle=' + title + '\n').join(''));
   const video = ['color=0x45495f:s=640x360:r=10', 'drawgrid=w=32:h=36:t=1:c=0xcdd4df@0.18',
     ...[[0, 0, 'red'], [1, 0, 'lime'], [0, 1, 'blue'], [1, 1, 'yellow']].map(([x, y, color]) =>
       'drawbox=x=' + (120 + 320 * x) + ':y=' + (65 + 180 * y) + ':w=80:h=50:c=' + color + ':t=fill')].join(',');
   execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-hide_banner', '-loglevel', 'error',
     '-f', 'lavfi', '-i', video, '-f', 'lavfi', '-i', 'anullsrc=r=8000:cl=mono', '-i', subtitle,
+    '-f', 'ffmetadata', '-i', chapters, '-map_chapters', '3',
     '-map', '0:v', '-map', '1:a', '-map', '1:a', '-map', '2:s', '-t', '35', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-c:s', 'srt', '-metadata:s:a:0', 'title=Main mix', '-metadata:s:a:1', 'title=Commentary',
     '-metadata:s:s:0', 'title=Captions', '-metadata:s:s:0', 'language=eng', file]);
@@ -93,10 +97,13 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
     }
   }
   let query = 0;
-  async function property(name, expected) {
+  async function readProperty(name) {
     const prefix = 'check-' + ++query + '-';
     player.command(['expand-properties', 'script-message', 'kinoir', prefix + '${=' + name + '}']);
-    await eventFor(id, prefix + expected);
+    return (await eventFor(id, new RegExp('^' + prefix))).type.slice(prefix.length);
+  }
+  async function property(name, expected) {
+    assert.equal(await readProperty(name), expected, name);
   }
   function show() { player.command(['__snapshot', path.join(tmp, 'hud.png')]); }
   function openSettings() { show(); ui.control('Player settings', 'click'); }
@@ -120,7 +127,11 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
     throw new Error('Expected rendered corners ' + pattern + ', got ' + actual);
   };
 
-  await player.play(win, file, { requestId: id, title: 'Alignment chart', episode: 'S1 · E2 — Four corners', hasNext: true }, '', onEvent);
+  const series = { s: 1, e: 0, seasons: [
+    { name: 'Season 1', episodes: ['First light', null] },
+    { name: 'Season 2', episodes: ['Four corners', 'Focus'] }
+  ] };
+  await player.play(win, file, { requestId: id, title: 'Alignment chart', episode: 'S2 · E1 — Four corners', hasNext: true, series }, '', onEvent);
   await eventFor(id, 'loaded');
   await attached();
   player.command(['set', 'pause', 'yes']);
@@ -132,6 +143,21 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
   await picture(false, 'RGBY');
   show();
   await snapshot('hud');
+  const position = await readProperty('time-pos');
+  ui.hoverTimeline(0.5);
+  assert.match(ui.control('Seek preview'), /^0:17\s+·\s+Alignment$/);
+  await property('time-pos', position);
+  await snapshot('timeline');
+  ui.control('Episodes and chapters', ['Chapters', 'Alignment']);
+  await waitFor(() => ui.control('Playback position') >= 7, 'seek to the second chapter');
+  await property('chapter', '1');
+  player.command(['keypress', 'PGDWN']);
+  await waitFor(() => ui.control('Playback position') >= 24, 'Page Down seeks to the third chapter');
+  player.command(['keypress', 'PGDWN']); // stays at the last chapter
+  await property('chapter', '2');
+  player.command(['keypress', 'PGUP']);
+  await waitFor(() => ui.control('Playback position') < 24, 'Page Up returns to the previous chapter');
+  await property('chapter', '1');
 
   for (const [angle, pattern] of [[180, 'YBGR'], [270, 'GYRB'], [90, 'BRYG']]) {
     openSettings(); rotation(angle); close();
@@ -163,7 +189,25 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
   section('Audio');
   ui.control('Audio track', 'Commentary');
   await property('aid', '2');
+  assert.equal(ui.control('Audio output'), 'System default');
+  const devices = Number(await readProperty('audio-device-list/count'));
+  assert.ok(devices >= 1);
+  if (devices > 1) {
+    const name = await readProperty('audio-device-list/1/name');
+    ui.control('Audio output', await readProperty('audio-device-list/1/description'));
+    await property('audio-device', name);
+    ui.control('Audio output', 'System default');
+    await property('audio-device', 'auto');
+    console.log('Selected a live audio output and restored the system default.');
+  } else console.log('Only the system default audio output was available.');
+  ui.control('Audio delay in seconds', '-0.05');
+  await property('audio-delay', '-0.050000');
+  ui.control('Audio delay in seconds', '0.10');
+  await property('audio-delay', '0.100000');
   await snapshot('audio-settings');
+  ui.control('Reset audio delay', 'click');
+  await property('audio-delay', '0.000000');
+  await property('aid', '2');
   section('Subtitles');
   ui.control('Subtitle track', 'Captions (eng)');
   await property('sid', '1');
@@ -187,6 +231,9 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
     return b > 210 && r > 140 && r < 215 && g > 120 && g < 210;
   });
   if (output) fs.writeFileSync(path.join(output, 'pip.png'), pip);
+  ui.control('Episodes and chapters', ['Previous episode']);
+  const previous = await eventFor(id, 'episode');
+  assert.deepEqual([previous.s, previous.e], [0, 0]);
   ui.control('Next episode', 'click');
   await eventFor(id, 'next');
   openSettings(); section('Subtitles');

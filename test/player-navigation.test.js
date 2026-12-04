@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { PLAYBACK_STALL_MS, nextEpisode } = require('../js/watchpos.js');
+const { episodeCode } = require('../js/format.js');
 
 test.beforeEach(t => t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 100000 }));
 
@@ -32,10 +33,11 @@ function navigation() {
     matchMedia: () => ({ matches: true }),
     $: selector => ({ '#view': main, '#view .player': main, '#view [data-un-count]': count }[selector] || null), $$: () => [],
     hasMissingLocalMedia: () => false, hasMissingLocalFile: () => false, hasLocalDownload: () => false,
-    esc: String, episodeCode: (_item, _s, e) => 'S1 · E' + (e + 1), formatDate: String,
+    esc: String, episodeCode, formatDate: String,
     nextEpisode, PLAYBACK_STALL_MS,
     finishWatching(id, s, e) { return nextEpisode(items.find(i => i.id === id), s, e); },
-    isEpisodeAvailable: () => true, noteEpisodeStarted() {},
+    isEpisodeAvailable(item, s, e) { const ep = item.seasons?.[s]?.episodes?.[e]; return Boolean(ep?.localPath || ep?.link); },
+    noteEpisodeStarted() {},
     hidePop() {}, destroyLocalPlayer() {}, focusFirst() {}, saveLibrary() {},
     saveWatchPosition: (...args) => saved.push(args), resumeSeconds: () => 0,
     refreshLocalAvailability: () => Promise.resolve(), enrichDetail: () => Promise.resolve(),
@@ -121,13 +123,39 @@ test('the PiP Next button uses the playing show while browsing and keeps the new
   n.state.view = { name: 'browse' };
   const playing = n.playLocalNative(item, 0, 0, true);
   n.emit({ type: 'pip', value: true, requestId: 1 });
-  assert.deepEqual(n.calls[0].args, ['/one.mp4', 'A — B', 0, true, true, 1, 'S1 · E1 — First']);
+  assert.deepEqual(n.calls[0].args.slice(0, 7), ['/one.mp4', 'A — B', 0, true, true, 1, 'S1 · E1 — First']);
   n.calls[0].resolve({ ok: true });
   await playing;
   n.emit({ type: 'next', requestId: 1 });
-  assert.deepEqual(n.calls[1].args, ['/two.mp4', 'A — B', 0, true, false, 2, 'S1 · E2 — Second']);
+  assert.deepEqual(n.calls[1].args.slice(0, 7), ['/two.mp4', 'A — B', 0, true, false, 2, 'S1 · E2 — Second']);
   assert.equal(n.state.view.name, 'browse');
   n.calls[1].resolve({ ok: true });
+});
+
+test('the episode menu keeps the playing show in PiP, rechecks availability, and ignores stale selections', async () => {
+  const n = navigation();
+  const item = twoEpisodes(n);
+  item.seasons.push({ name: 'Specials', episodes: [
+    { title: 'Missing' }, { localPath: '/extra.mp4', title: 'Extra', season: 0, number: 7 },
+    { link: 'https://drive.google.com/file/d/example/view', title: 'Bonus', season: 0, number: 9 }
+  ] });
+  n.state.view = { name: 'browse' };
+  const first = n.playLocalNative(item, 0, 1, true);
+  const series = n.calls[0].args[7];
+  assert.deepEqual([series.s, series.e, series.seasons[1].name], [0, 1, 'Specials']);
+  assert.deepEqual(Array.from(series.seasons[1].episodes), [null, 'S0 · E7 — Extra', 'S0 · E9 — Bonus']);
+  assert.doesNotMatch(JSON.stringify(series), /\.mp4|drive\.google/);
+  n.calls[0].resolve({ ok: true }); await first;
+  for (const [s, e] of [[0, 1], [1, 0], [9, 0], [-1, 0], [1, 0.1]]) n.emit({ type: 'episode', requestId: 1, s, e });
+  assert.equal(n.calls.length, 1);
+  n.emit({ type: 'episode', requestId: 1, s: 1, e: 1 });
+  assert.deepEqual(n.calls[1].args.slice(0, 4), ['/extra.mp4', item.title, 0, true]);
+  assert.equal(n.state.view.name, 'browse');
+  n.calls[1].resolve({ ok: true });
+  n.emit({ type: 'episode', requestId: 1, s: 0, e: 0 });
+  delete item.seasons[0].episodes[0].localPath;
+  n.emit({ type: 'episode', requestId: 2, s: 0, e: 0 });
+  assert.equal(n.calls.length, 2);
 });
 
 test('a slow open stays live and can recover without a second launch', async t => {

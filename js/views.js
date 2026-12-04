@@ -1037,6 +1037,8 @@ window.kinoir?.onEmbeddedEvent?.(ev => {
   } else if (ev.type === 'duration') embedded.dur = ev.value;
   else if (ev.type === 'back' || ev.type === 'closed') goBack();
   else if (ev.type === 'next') playNextEpisode(embedded);
+  else if (ev.type === 'episode' && Number.isSafeInteger(ev.s) && Number.isSafeInteger(ev.e)
+    && ev.s >= 0 && ev.e >= 0 && (ev.s !== s || ev.e !== e)) playEpisode(id, ev.s, ev.e, pip);
   else if (ev.type === 'eof') {                 // hide the video, then offer the next episode
     embedded.pos = 0;
     clearTimeout(embedded.openingTimer);
@@ -1075,7 +1077,11 @@ async function playLocalNative(item, s = 0, e = 0, pip = Boolean(state.settings.
     if (!pip) state.view = { name: 'player', id: item.id, s, e, embedded: true };
     render();
     const episode = item.type === 'show' ? episodeLabel(item, s, e) : '';
-    const r = await window.kinoir.playEmbedded(p, item.title, start, pip, hasNext, requestId, episode).catch(() => null);
+    const series = item.type === 'show' ? { s, e, seasons: (item.seasons || []).map((season, si) => ({
+      name: season.name || `Season ${si + 1}`,
+      episodes: (season.episodes || []).map((_, ei) => isEpisodeAvailable(item, si, ei) ? episodeLabel(item, si, ei) : null)
+    })) } : null;
+    const r = await window.kinoir.playEmbedded(p, item.title, start, pip, hasNext, requestId, episode, series).catch(() => null);
     if (requestId !== embeddedRequest || embedded !== pending || pending.problem === 'failed' || r?.ok) return;
     stopEmbedded(true);        // don't leave the old video orphaned
     if (r?.cancelled) return;
