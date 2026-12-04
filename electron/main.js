@@ -199,7 +199,7 @@ function stopEmbeddedPlayer(restore = true) {
   return mpvembed.stop(restore);
 }
 
-ipcMain.handle('play-embedded', async (_e, { path: fp, title, start, pip, hasNext, requestId } = {}) => {
+ipcMain.handle('play-embedded', async (_e, { path: fp, title, start, pip, hasNext, requestId, episode } = {}) => {
   const request = ++embeddedRequest;
   embeddedRequestId = requestId;
   try {
@@ -207,7 +207,7 @@ ipcMain.handle('play-embedded', async (_e, { path: fp, title, start, pip, hasNex
     if (!mainWindow) throw new Error('no window');
     if (!await isApprovedLibraryVideo(fp)) throw new Error('file is not part of the saved library');
     if (request !== embeddedRequest) return { ok: false, cancelled: true };
-    const playing = await mpvembed.play(mainWindow, path.resolve(fp), { title: String(title || ''), start: Number(start) || 0, pip: Boolean(pip), hasNext: Boolean(hasNext), requestId },
+    const playing = await mpvembed.play(mainWindow, path.resolve(fp), { title: String(title || ''), start: Number(start) || 0, pip: Boolean(pip), hasNext: Boolean(hasNext), requestId, episode: String(episode || '') },
       PACKS_ROOT, event => mainWindow?.webContents.send('embedded-event', event));
     return { ok: playing, cancelled: !playing };
   }

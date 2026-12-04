@@ -35,7 +35,7 @@ function player() {
   };
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../electron/mpvembed.js'), 'utf8'), {
-    module, Buffer, Date, setTimeout, clearTimeout, process: { platform: 'darwin' },
+    module, __dirname: path.join(__dirname, '../electron'), Buffer, Date, setTimeout, clearTimeout, process: { platform: 'darwin' },
     require(name) {
       if (name === './native/kinoir_mpv.node') return addon;
       if (name === './drive') return { isDrivePath: () => false };
@@ -211,4 +211,13 @@ test('missing native addon fails cleanly for the fallback chain', async () => {
     }
   });
   await assert.rejects(module.exports.play({}, '/episode.mkv', {}, '', () => {}), /not built/);
+});
+
+test('subtitle search from PiP restores the full player before asking the renderer to open search', async () => {
+  const p = player();
+  await p.play(7, { pip: true });
+  p.emit('message', 'subs');
+  assert.equal(p.win.simple, true);
+  assert.deepEqual(p.events.slice(-2).map(event => [event.type, event.value]), [['pip', false], ['subs', undefined]]);
+  await p.api.stop();
 });

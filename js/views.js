@@ -699,6 +699,11 @@ function detailHtml(id) {
 }
 
 /* ---------- Player ---------- */
+function episodeLabel(item, s, e) {
+  const title = item.seasons?.[s]?.episodes?.[e]?.title;
+  return title ? `${episodeCode(item, s, e)} — ${title}` : episodeCode(item, s, e);
+}
+
 function playerHtml({ id, s, e, embedded: inWindow }) {
   const item = state.library.find(i => i.id === id);
   if (!item) { state.view = { name: 'home' }; return homeHtml(); }
@@ -706,7 +711,7 @@ function playerHtml({ id, s, e, embedded: inWindow }) {
   if (item.type === 'show') {
     const ep = item.seasons?.[s]?.episodes?.[e];
     link = ep?.link;
-    sub = `${episodeCode(item, s, e)}${ep?.title ? ' — ' + ep.title : ''}${ep?.airdate ? ` · ${formatDate(ep.airdate)}` : ''}`;
+    sub = `${episodeLabel(item, s, e)}${ep?.airdate ? ` · ${formatDate(ep.airdate)}` : ''}`;
   }
   if (item.type === 'show') {
     noteEpisodeStarted(item, s ?? 0, e ?? 0);
@@ -763,13 +768,13 @@ function playerHtml({ id, s, e, embedded: inWindow }) {
 /* ---- next episode + "Up next" countdown ---- */
 let upNextTimer = 0;
 
-export function playNextEpisode() {
-  if (state.view.name !== 'player') return false;
-  const { id, s = 0, e = 0 } = state.view;
+export function playNextEpisode(source = state.view) {
+  if (source.name !== 'player' && source !== embedded) return false;
+  const { id, s = 0, e = 0 } = source;
   const item = state.library.find(i => i.id === id);
   const next = item?.type === 'show' && nextEpisode(item, s, e, isEpisodeAvailable);
   if (!next) return false;
-  return playEpisode(id, next.s, next.e);      // same player chain; starting it ticks the one before
+  return playEpisode(id, next.s, next.e, source.pip);      // same player chain; starting it ticks the one before
 }
 
 // Escape closes whatever is floating over the player first: the subtitle panel or the Up next card.
@@ -788,11 +793,10 @@ function showUpNext(id, s, e) {
   const next = finishWatching(id, s, e);
   const player = $('#view .player');
   if (!item || !next || !player || state.view.name !== 'player') return;
-  const ep = item.seasons[next.s].episodes[next.e];
   let left = 8;
   player.insertAdjacentHTML('beforeend', `<div class="up-next glass" role="region" aria-label="Up next">
     <div class="un-kicker">Up next in <span data-un-count aria-live="off">${left}</span>s</div>
-    <div class="un-title">${esc(episodeCode(item, next.s, next.e))}${ep?.title ? ' — ' + esc(ep.title) : ''}</div>
+    <div class="un-title">${esc(episodeLabel(item, next.s, next.e))}</div>
     <div class="un-bar"><i></i></div>
     <div class="hero-actions" data-navrow>
       <button class="pill-btn small accent focusable" data-next-episode>Play now</button>
@@ -948,7 +952,7 @@ window.kinoir?.onEmbeddedEvent?.(ev => {
     if (Date.now() - embedded.saved > 5000) { embedded.saved = Date.now(); flushEmbedded(); }
   } else if (ev.type === 'duration') embedded.dur = ev.value;
   else if (ev.type === 'back' || ev.type === 'closed') goBack();
-  else if (ev.type === 'next') playNextEpisode();
+  else if (ev.type === 'next') playNextEpisode(embedded);
   else if (ev.type === 'eof') {                 // hide the video, then offer the next episode
     embedded.pos = 0;
     flushEmbedded();
@@ -965,7 +969,7 @@ window.kinoir?.onEmbeddedEvent?.(ev => {
 });
 
 // Local files in the desktop app: mpv inside the window, else IINA, else the in-app player.
-async function playLocalNative(item, s = 0, e = 0) {
+async function playLocalNative(item, s = 0, e = 0, pip = Boolean(state.settings.alwaysPip)) {
   const requestId = ++embeddedRequest;
   flushEmbedded();
   embedded = null;                 // ignore the old video's events while the new one starts
@@ -977,14 +981,14 @@ async function playLocalNative(item, s = 0, e = 0) {
   }
   rememberWatchPosition(item.id, s, e);
   if (window.kinoir.playEmbedded) {
-    const pip = Boolean(state.settings.alwaysPip);
     const start = resumeSeconds(state.watchLog.find(w => w.itemId === item.id), s, e);
     const hasNext = item.type === 'show' && Boolean(nextEpisode(item, s, e, isEpisodeAvailable));
     const pending = embedded = { id: item.id, s, e, pos: 0, dur: 0, saved: Date.now(), pip, requestId, ready: false };
     embeddedScreen = true;
     if (!pip) state.view = { name: 'player', id: item.id, s, e, embedded: true };
     render();
-    const r = await window.kinoir.playEmbedded(p, nativeLabel(item, s, e), start, pip, hasNext, requestId).catch(() => null);
+    const episode = item.type === 'show' ? episodeLabel(item, s, e) : '';
+    const r = await window.kinoir.playEmbedded(p, item.title, start, pip, hasNext, requestId, episode).catch(() => null);
     if (requestId !== embeddedRequest || embedded !== pending || r?.ok) return;
     stopEmbedded(true);        // don't leave the old video orphaned
     if (r?.cancelled) return;
@@ -1021,14 +1025,15 @@ function playInIina(item, s = 0, e = 0) {
   });
 }
 
-export function playEpisode(id, s = 0, e = 0) {
+export function playEpisode(id, s = 0, e = 0, pip) {
   const item = state.library.find(i => i.id === id);
   if (!item || item.type !== 'show') return false;
   if (!isEpisodeAvailable(item, s, e)) {
     toast('Not in your folders — add the file or a Drive link');
     return false;
   }
-  if (useNativePlayer(item, s, e)) { playLocalNative(item, s, e); return true; }
+  if (useNativePlayer(item, s, e)) { playLocalNative(item, s, e, pip); return true; }
+  if (embedded?.pip) stopEmbedded(true);
   state.view = { name: 'player', id, s, e };   // playerHtml logs Continue Watching
   render();
   return true;

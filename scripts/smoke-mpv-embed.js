@@ -7,7 +7,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { EventEmitter } = require('node:events');
-const player = require('../electron/mpvembed');
+const player = process.env.KINOIR_SMOKE_APP
+  ? require(path.join(path.resolve(process.env.KINOIR_SMOKE_APP), 'Contents/Resources/app.asar/electron/mpvembed'))
+  : require('../electron/mpvembed');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kinoir-player-smoke-'));
 app.setPath('userData', path.join(tmp, 'user-data'));
@@ -60,6 +62,8 @@ function attached(pip = false) {
 app.whenReady().then(async () => {
   let win;
   try {
+    const settings = process.argv.includes('--check-ui') && require('./smoke-player-settings');
+    const ui = settings && settings.buildWindowHelper(tmp);
     const clips = ['640x360', '320x480'].map((size, i) => {
       const file = path.join(tmp, 'episode-' + i + '.mp4');
       execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
@@ -69,6 +73,12 @@ app.whenReady().then(async () => {
     });
     win = new BrowserWindow({ width: 900, height: 600, fullscreenable: false, backgroundColor: '#000000' });
     await win.loadURL('data:text/html,<title>Kinoir player regression</title>');
+    if (ui) {
+      app.focus({ steal: true });
+      try { await settings.checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached, waitFor }); }
+      finally { ui.restoreRotation(); }
+      console.log('Player settings passed: all rotations, flips, fit/fill, speed, tracks, subtitle adjustments and compact PiP.');
+    }
     const play = async (id, index) => {
       assert.equal(await player.play(win, clips[index], { requestId: id, title: 'Test ' + id }, '', onEvent), true);
       await eventFor(id, 'loaded');
@@ -86,6 +96,10 @@ app.whenReady().then(async () => {
       await waitFor(() => player.command(['__info']).includes('frameMatchesParent=1'),
         'fullscreen video exactly covers its parent');
       await waitFor(() => blockers.size === 1, 'playing sleep prevention');
+      if (ui) {
+        try { await settings.checkEpisode(ui, index); }
+        catch (error) { throw new Error('Episode ' + id + ' | ' + player.command(['__info']), { cause: error }); }
+      }
       return info;
     };
     for (let id = 1; id <= 8; id++) await play(id, (id - 1) % 2);
@@ -129,6 +143,7 @@ app.whenReady().then(async () => {
     await player.stop();
     assert.equal(blockers.size, 0);
     assert.equal(win.isSimpleFullScreen(), false);
+    if (ui) console.log('Composited window showed the correct video after each episode switch.');
     console.log('Native smoke passed: 8 successive loads, fullscreen frame alignment, EOF/hide, pause/resume, PiP, stop/reopen, rapid cancellation and PiP replacement.');
   } catch (error) {
     console.error(error);

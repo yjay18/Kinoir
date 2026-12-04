@@ -74,18 +74,27 @@ npm start
 ```
 
 The module loads libmpv from Homebrew or a managed `mpv/current/lib` pack.
-It is a custom libmpv player, not an IINA fork. Rebuild the module after changing
-`native/mpv-embed.mm`; its compiled output is excluded from Git. Release builds
-need a matching native module for each target architecture and an available
-libmpv installation or managed pack; libmpv is not bundled by these commands.
+Kinoir’s embedded player uses libmpv and native AppKit controls. Rebuild the
+module after editing the player sources in `native/`. Each target architecture
+needs a matching module and an available libmpv installation or managed pack.
+
+Move the pointer to reveal the timeline and playback controls. Series playback
+shows the series title above the season, episode number and episode title.
+**Next** advances the playing series, including while browsing the library in PiP.
+
+Open the gear to adjust playback. Escape closes settings first.
+
+- **Video** has clockwise rotation (0°, 90°, 180°, 270°), fit or fill,
+  independent horizontal and vertical flips, and playback speed. Rotation is
+  saved for future sessions. Choose 0° to use the file’s own orientation.
+- **Audio** selects from the file’s audio tracks.
+- **Subtitles** selects a track or turns captions off, adjusts text size and
+  delay, and opens online search. Positive delay shows subtitles later.
 
 Playback uses simple fullscreen on the current display. `F` or double-click
-toggles fullscreen, `P` toggles PiP, `N` advances to the next episode, `Shift+S`
-opens subtitle search, and Escape returns to Kinoir. Display sleep is prevented
-during embedded playback and allowed again on pause, EOF or close. Open the gear menu in the embedded player and choose **Video rotation** for
-0°, 90°, 180° or 270° clockwise. Kinoir remembers the angle across episodes and
-app restarts. Choose **0° (Original)** to restore the file’s own orientation.
-Subtitles and audio tracks are also available in the gear menu.
+toggles fullscreen, `P` toggles PiP, `N` advances to the next episode, and
+`Shift+S` opens subtitle search. Display sleep is prevented during playback
+and allowed again on pause, EOF or close.
 
 ## Library data
 
@@ -128,14 +137,19 @@ npm run check
 npm test
 npm run build:mpv-embed
 npm run test:mpv-embed # macOS GUI smoke test; requires ffmpeg on PATH (or FFMPEG_PATH)
+npm run test:mpv-embed -- --check-ui  # AppKit controls and rendered pixels, macOS 14.4+
 npm run dist           # unsigned local arm64 .app directory
 npm run dist:release   # arm64 + x64 DMG/ZIP release artifacts
 ```
 
 The native smoke test opens a disposable Electron window and generates its own
 clips and temporary app data. It checks episode replacement, fullscreen, PiP,
-pause/resume, EOF and teardown without loading your library. Projector behavior,
-Drive buffering and the installed release need separate validation.
+pause/resume, EOF and teardown without loading your library. The optional UI
+check uses a four-corner chart to verify rotations and flips, exercises the
+settings controls, and samples the player window after episode changes. Keep
+the test window on the active Space for the compositor checks. To run against a
+local build, set `KINOIR_SMOKE_APP` to its .app path. Set `KINOIR_SMOKE_CAPTURES`
+to a directory to save test-window images.
 
 Release builds automatically use an available Apple signing identity. Public
 distribution still requires the maintainer's Developer ID certificate and Apple

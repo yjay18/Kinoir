@@ -95,7 +95,7 @@ function leaveNativeFullScreen(win) {
 }
 
 // Returns false if superseded or stopped while waiting for teardown/fullscreen.
-async function play(win, file, { title = '', start = 0, pip = false, hasNext = false, requestId } = {}, packsRoot, onEvent) {
+async function play(win, file, { title = '', start = 0, pip = false, hasNext = false, requestId, episode = '' } = {}, packsRoot, onEvent) {
   if (process.platform !== 'darwin' || !load()) throw new Error('embedded player is not built');
   if (!fs.existsSync(file)) throw new Error('file not found');
   const libs = libPaths(packsRoot);
@@ -140,6 +140,9 @@ async function play(win, file, { title = '', start = 0, pip = false, hasNext = f
           preventSleep(false);
           emit({ type: 'eof' });
         }
+      } else if (type === 'message' && value === 'subs') {
+        if (current.pip) setPip(false);
+        emit({ type: 'subs' });
       } else if (type === 'message' && value === 'pip') setPip(!current.pip);
       else if (type === 'message' && value === 'fullscreen') {
         if (current.pip) setPip(false);
@@ -156,9 +159,9 @@ async function play(win, file, { title = '', start = 0, pip = false, hasNext = f
         destroy();
         emit({ type: 'closed' });
       }
-    }, ['deband=yes']);
+    }, ['deband=yes'], path.join(__dirname.replace('/app.asar/electron', '/app.asar.unpacked/electron'), 'shaders'));
     open = true;
-    addon.setNext(Boolean(hasNext));
+    addon.setNext(Boolean(hasNext), episode);
     setPip(pip);
     if (!pip) enterFullScreen(win);
     for (const [message, keys] of Object.entries(KEYS))

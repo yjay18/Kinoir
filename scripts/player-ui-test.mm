@@ -1,0 +1,132 @@
+// Test-only AppKit access in the player process. Capture just its composited video window.
+#import <AppKit/AppKit.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#include <node_api.h>
+
+static NSWindow *videoWindow() {
+  for (NSWindow *w in NSApp.orderedWindows)
+    if (w.isVisible && w.alphaValue > 0 && [w.title hasPrefix:@"kinoir-mpv-embed-"]) return w;
+  return nil;
+}
+
+static napi_value capture(napi_env env, napi_callback_info info) {
+  NSWindow *window = videoWindow();
+  if (!window) { napi_throw_error(env, NULL, "No visible player window"); return NULL; }
+  CGWindowID windowID = (CGWindowID)window.windowNumber;
+  napi_deferred deferred;
+  napi_value promise;
+  napi_create_promise(env, &deferred, &promise);
+  void (^finish)(NSData *, NSString *) = ^(NSData *png, NSString *error) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      napi_handle_scope scope;
+      napi_open_handle_scope(env, &scope);
+      napi_value result;
+      if (png) {
+        napi_create_buffer_copy(env, png.length, png.bytes, NULL, &result);
+        napi_resolve_deferred(env, deferred, result);
+      } else {
+        napi_create_string_utf8(env, error.UTF8String, NAPI_AUTO_LENGTH, &result);
+        napi_reject_deferred(env, deferred, result);
+      }
+      napi_close_handle_scope(env, scope);
+    });
+  };
+  if (@available(macOS 14.4, *)) {
+    [SCShareableContent getCurrentProcessShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *error) {
+      for (SCWindow *w in content.windows) {
+        if (w.windowID != windowID) continue;
+        SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:w];
+        SCStreamConfiguration *config = [SCStreamConfiguration new];
+        config.width = (size_t)w.frame.size.width;
+        config.height = (size_t)w.frame.size.height;
+        config.showsCursor = NO;
+        config.ignoreShadowsSingleWindow = YES;
+        config.ignoreGlobalClipSingleWindow = YES;
+        [SCScreenshotManager captureImageWithFilter:filter configuration:config completionHandler:^(CGImageRef image, NSError *err) {
+          NSData *png = image ? [[[NSBitmapImageRep alloc] initWithCGImage:image] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
+          finish(png, [NSString stringWithFormat:@"Window capture %@ (on-screen %d, size %@)", err, w.isOnScreen, NSStringFromRect(w.frame)]);
+        }];
+        return;
+      }
+      finish(nil, error.localizedDescription ?: @"Player window unavailable to capture");
+    }];
+  } else finish(nil, @"Player UI smoke requires macOS 14.4 or newer");
+  return promise;
+}
+
+// Exercise the live controls through AppKit target/action and check their hit regions.
+static NSControl *findControl(NSView *view, NSString *label) {
+  if (view.isHiddenOrHasHiddenAncestor) return nil;
+  if ([view isKindOfClass:NSControl.class] && ([view.accessibilityLabel isEqual:label] ||
+      ([view isKindOfClass:NSButton.class] && [((NSButton *)view).title isEqual:label]))) return (NSControl *)view;
+  for (NSView *child in view.subviews) {
+    NSControl *match = findControl(child, label);
+    if (match) return match;
+  }
+  return nil;
+}
+
+static NSString *stringArg(napi_env env, napi_value value) {
+  char str[256];
+  size_t size;
+  if (napi_get_value_string_utf8(env, value, str, sizeof(str), &size) != napi_ok) return nil;
+  return [NSString stringWithUTF8String:str];
+}
+
+static napi_value control(napi_env env, napi_callback_info info) {
+  size_t count = 2;
+  napi_value args[2], result;
+  napi_get_cb_info(env, info, &count, args, NULL, NULL);
+  NSString *label = stringArg(env, args[0]);
+  NSView *root = videoWindow().contentView;
+  NSControl *c = findControl(root, label);
+  if (!c) { napi_throw_error(env, NULL, [@"Missing control: " stringByAppendingString:label].UTF8String); return NULL; }
+  NSSegmentedControl *segments = [c isKindOfClass:NSSegmentedControl.class] ? (NSSegmentedControl *)c : nil;
+  NSPopUpButton *popup = [c isKindOfClass:NSPopUpButton.class] ? (NSPopUpButton *)c : nil;
+  NSButton *btn = [c isKindOfClass:NSButton.class] ? (NSButton *)c : nil;
+  if (count > 1) {
+    NSString *value = stringArg(env, args[1]);
+    [c scrollRectToVisible:c.bounds];
+    [root layoutSubtreeIfNeeded];
+    NSRect rect = [c convertRect:c.bounds toView:root];
+    NSView *hit = [root hitTest:NSMakePoint(NSMidX(rect), NSMidY(rect))];
+    if (!c.enabled || !(hit == c || [hit isDescendantOf:c])) {
+      napi_throw_error(env, NULL, [@"Unreachable control: " stringByAppendingString:label].UTF8String);
+      return NULL;
+    }
+    if (segments) {
+      NSInteger index = 0;
+      while (index < segments.segmentCount && ![[segments labelForSegment:index] isEqual:value]) index++;
+      if (index == segments.segmentCount) { napi_throw_error(env, NULL, "Unknown segment"); return NULL; }
+      segments.selectedSegment = index;
+    } else if (popup) {
+      if (![popup itemWithTitle:value]) { napi_throw_error(env, NULL, "Missing menu item"); return NULL; }
+      [popup selectItemWithTitle:value];
+    } else if (!btn) c.doubleValue = value.doubleValue;
+    if (btn && !popup) [btn performClick:nil]; else [c sendAction:c.action to:c.target];
+  }
+  NSString *value = segments ? (segments.selectedSegment < 0 ? @"" : [segments labelForSegment:segments.selectedSegment]) :
+    popup ? popup.titleOfSelectedItem : btn ? @(btn.state).stringValue : c.stringValue;
+  napi_create_string_utf8(env, value.UTF8String ?: "", NAPI_AUTO_LENGTH, &result);
+  return result;
+}
+
+// A rotation click writes macOS defaults even when the smoke's launch argument overrides reads.
+static id originalRotation;
+static napi_value restoreRotation(napi_env env, napi_callback_info info) {
+  NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+  if (originalRotation) [defaults setObject:originalRotation forKey:@"KinoirVideoRotation"];
+  else [defaults removeObjectForKey:@"KinoirVideoRotation"];
+  return NULL;
+}
+
+NAPI_MODULE_INIT() {
+  originalRotation = [NSUserDefaults.standardUserDefaults persistentDomainForName:NSBundle.mainBundle.bundleIdentifier][@"KinoirVideoRotation"];
+  napi_property_descriptor p[] = {
+    {"capture", NULL, capture, NULL, NULL, NULL, napi_default, NULL},
+    {"control", NULL, control, NULL, NULL, NULL, napi_default, NULL},
+    {"restoreRotation", NULL, restoreRotation, NULL, NULL, NULL, napi_default, NULL}
+  };
+  napi_define_properties(env, exports, 3, p);
+  return exports;
+}

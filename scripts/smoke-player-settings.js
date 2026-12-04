@@ -1,0 +1,196 @@
+/* Exercise the AppKit controls and sample pixels from the same window a viewer sees.
+   Loaded only by smoke-mpv-embed --check-ui. */
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { nativeImage } = require('electron');
+const { setTimeout: delay } = require('node:timers/promises');
+
+function buildWindowHelper(tmp) {
+  const headers = execFileSync('node', ['-p', "require('path').resolve(process.execPath, '../../include/node')"], { encoding: 'utf8' }).trim();
+  const helper = path.join(tmp, 'player-ui-test.node');
+  execFileSync('clang++', ['-std=c++17', '-fobjc-arc', '-bundle', '-undefined', 'dynamic_lookup', '-I' + headers,
+    '-framework', 'AppKit', '-framework', 'ScreenCaptureKit', path.join(__dirname, 'player-ui-test.mm'), '-o', helper]);
+  return require(helper);
+}
+
+function rgb(image, x, y) {
+  const [blue, green, red] = image.crop({ x: Math.floor(x), y: Math.floor(y), width: 1, height: 1 }).toBitmap();
+  return [red, green, blue];
+}
+
+async function expectPicture(ui, label, check) {
+  const deadline = Date.now() + 4500;
+  let previous;
+  do {
+    try {
+      const png = await ui.capture();
+      const image = nativeImage.createFromBuffer(png);
+      const result = check(image);
+      if (result === true) return png;
+      previous = result || 'unexpected pixels';
+    } catch (error) { previous = error; }
+    await delay(80);
+  } while (Date.now() < deadline);
+  throw new Error(label + ': ' + previous);
+}
+
+function checkEpisode(ui, index) {
+  return expectPicture(ui, 'visible episode ' + index, image => {
+    const { width, height } = image.getSize();
+    const [r, g, b] = rgb(image, width / 2, height / 2);
+    return g < 80 && (index ? b > 160 && r < 80 : r > 160 && b < 80);
+  });
+}
+
+function makeChart(tmp) {
+  const file = path.join(tmp, 'alignment.mkv');
+  const subtitle = path.join(tmp, 'captions.srt');
+  fs.writeFileSync(subtitle, '1\n00:00:20,000 --> 00:00:25,000\nAlignment check\n');
+  const video = ['color=0x45495f:s=640x360:r=10', 'drawgrid=w=32:h=36:t=1:c=0xcdd4df@0.18',
+    ...[[0, 0, 'red'], [1, 0, 'lime'], [0, 1, 'blue'], [1, 1, 'yellow']].map(([x, y, color]) =>
+      'drawbox=x=' + (120 + 320 * x) + ':y=' + (65 + 180 * y) + ':w=80:h=50:c=' + color + ':t=fill')].join(',');
+  execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', video, '-f', 'lavfi', '-i', 'anullsrc=r=8000:cl=mono', '-i', subtitle,
+    '-map', '0:v', '-map', '1:a', '-map', '1:a', '-map', '2:s', '-t', '35', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-c:s', 'srt', '-metadata:s:a:0', 'title=Main mix', '-metadata:s:a:1', 'title=Commentary',
+    '-metadata:s:s:0', 'title=Captions', '-metadata:s:s:0', 'language=eng', file]);
+  return file;
+}
+
+function markers(image, portrait) {
+  const { width, height } = image.getSize();
+  const aspect = portrait ? 9 / 16 : 16 / 9;
+  const w = Math.min(width, height * aspect), h = w / aspect;
+  return [[-1,-1],[1,-1],[-1,1],[1,1]].map(([x, y]) => {
+    const [r, g, b] = rgb(image, width / 2 + x * w / 4, height / 2 + y * h / 4);
+    if (r > 140 && g < 90 && b < 90) return 'R';
+    if (r < 90 && g > 140 && b < 90) return 'G';
+    if (r < 90 && g < 90 && b > 140) return 'B';
+    if (r > 140 && g > 140 && b < 90) return 'Y';
+    return '?';
+  }).join('');
+}
+
+async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached, waitFor }) {
+  const id = 16, file = makeChart(tmp);
+  const output = process.env.KINOIR_SMOKE_CAPTURES;
+  async function snapshot(name) {
+    if (!output) return;
+    fs.mkdirSync(output, { recursive: true });
+    const file = path.join(output, name + '.png');
+    try {
+      const png = await expectPicture(ui, name, image => {
+        const { width, height } = image.getSize();
+        const [r, g, b] = rgb(image, width / 2 - 13, height - 64);
+        return r > 140 && r < 215 && g > 120 && g < 210 && b > 210 && markers(image, false).startsWith('RG');
+      });
+      fs.writeFileSync(file, png);
+    } catch (error) {
+      player.command(['__snapshot', file]);
+      console.log(name + ' saved as controls only (window capture unavailable).');
+    }
+  }
+  let query = 0;
+  async function property(name, expected) {
+    const prefix = 'check-' + ++query + '-';
+    player.command(['expand-properties', 'script-message', 'kinoir', prefix + '${=' + name + '}']);
+    await eventFor(id, prefix + expected);
+  }
+  function show() { player.command(['__snapshot', path.join(tmp, 'hud.png')]); }
+  function openSettings() { show(); ui.control('Player settings', 'click'); }
+  const close = () => ui.control('Close settings', 'click');
+  const section = name => ui.control('Settings section', name);
+  const rotation = value => ui.control('Clockwise rotation', value + '°');
+  const picture = async (portrait, pattern) => {
+    // Read the VO's rendered window frame, including rotation and letterboxing, even when macOS
+    // starts a Space transition. Episode-switch checks separately sample the composited window.
+    const shot = path.join(tmp, 'video-frame.png');
+    const deadline = Date.now() + 5000;
+    let actual;
+    do {
+      fs.rmSync(shot, { force: true });
+      player.command(['screenshot-to-file', shot, 'window']);
+      await waitFor(() => fs.existsSync(shot) && !nativeImage.createFromPath(shot).isEmpty(), 'mpv video frame');
+      actual = markers(nativeImage.createFromPath(shot), portrait);
+      if (actual === pattern) return;
+      await delay(80);
+    } while (Date.now() < deadline);
+    throw new Error('Expected rendered corners ' + pattern + ', got ' + actual);
+  };
+
+  await player.play(win, file, { requestId: id, title: 'Alignment chart', episode: 'S1 · E2 — Four corners', hasNext: true }, '', onEvent);
+  await eventFor(id, 'loaded');
+  await attached();
+  player.command(['set', 'pause', 'yes']);
+  await picture(true, 'BRYG');
+  openSettings();
+  assert.equal(ui.control('Clockwise rotation'), '90°');
+  rotation(0);
+  close();
+  await picture(false, 'RGBY');
+  show();
+  await snapshot('hud');
+
+  for (const [angle, pattern] of [[180, 'YBGR'], [270, 'GYRB'], [90, 'BRYG']]) {
+    openSettings(); rotation(angle); close();
+    await picture(angle !== 180, pattern);
+  }
+  openSettings();
+  ui.control('Horizontal', 'click');
+  close();
+  await picture(true, 'RBGY');
+  openSettings();
+  ui.control('Vertical', 'click');
+  close();
+  await picture(true, 'GYRB');
+  openSettings();
+  ui.control('Horizontal', 'click');
+  ui.control('Vertical', 'click');
+  rotation(0);
+  ui.control('Picture size', 'Fill');
+  await property('panscan', '1.000000');
+  ui.control('Picture size', 'Fit');
+  ui.control('Playback speed', '1.5×');
+  await property('speed', '1.500000');
+  await picture(false, 'RGBY');
+  await snapshot('video-settings');
+  section('Audio');
+  ui.control('Audio track', 'Commentary');
+  await property('aid', '2');
+  await snapshot('audio-settings');
+  section('Subtitles');
+  ui.control('Subtitle track', 'Captions (eng)');
+  await property('sid', '1');
+  ui.control('Subtitle track', 'Off');
+  await property('sid', 'no');
+  ui.control('Subtitle size', '150%');
+  await property('sub-scale', '1.500000');
+  ui.control('Subtitle delay in seconds', '0.25');
+  await property('sub-delay', '0.250000');
+  await snapshot('subtitle-settings');
+  close();
+
+  show(); ui.control('Picture in picture', 'click');
+  await attached(true);
+  await waitFor(() => player.command(['__info']).includes('480, 270'), 'compact PiP size');
+  show();
+  const pip = await expectPicture(ui, 'compact PiP transport', image => {
+    const { width, height } = image.getSize();
+    if (width !== 480 || height !== 270) return false;
+    const [r, g, b] = rgb(image, width / 2 - 11, height - 30);
+    return b > 210 && r > 140 && r < 215 && g > 120 && g < 210;
+  });
+  if (output) fs.writeFileSync(path.join(output, 'pip.png'), pip);
+  ui.control('Next episode', 'click');
+  await eventFor(id, 'next');
+  openSettings(); section('Subtitles');
+  ui.control('Find subtitles online…', 'click');
+  await eventFor(id, 'subs');
+  await attached();
+  assert.ok(win.isSimpleFullScreen());
+  await player.stop();
+}
+
+module.exports = { buildWindowHelper, checkEpisode, checkSettings };

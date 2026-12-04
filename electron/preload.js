@@ -7,8 +7,8 @@ const kinoir = {
   pickVideoFile: (title) => ipcRenderer.invoke('pick-video-file', { title }),
   pickFolder: () => ipcRenderer.invoke('pick-folder'),
   playNative: (path, title, playlist, pip) => ipcRenderer.invoke('play-native', { path, title, playlist, pip }),
-  playEmbedded: (path, title, start, pip, hasNext, requestId) =>
-    ipcRenderer.invoke('play-embedded', { path, title, start, pip, hasNext, requestId }),
+  playEmbedded: (path, title, start, pip, hasNext, requestId, episode) =>
+    ipcRenderer.invoke('play-embedded', { path, title, start, pip, hasNext, requestId, episode }),
   embeddedCommand: (args) => ipcRenderer.invoke('embedded-command', args),
   toggleEmbeddedPip: () => ipcRenderer.invoke('embedded-pip'),
   setEmbeddedRight: (px) => ipcRenderer.invoke('embedded-right', px),

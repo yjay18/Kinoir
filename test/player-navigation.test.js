@@ -27,7 +27,9 @@ function navigation() {
     matchMedia: () => ({ matches: true }),
     $: selector => selector === '#view' ? main : null, $$: () => [],
     hasMissingLocalMedia: () => false, hasMissingLocalFile: () => false, hasLocalDownload: () => false,
-    esc: String, episodeCode: () => '', formatDate: String,
+    esc: String, episodeCode: (_item, _s, e) => 'S1 · E' + (e + 1), formatDate: String,
+    nextEpisode: (item, s, e) => item.seasons[s]?.episodes[e + 1] ? { s, e: e + 1 } : null,
+    isEpisodeAvailable: () => true, noteEpisodeStarted() {},
     hidePop() {}, destroyLocalPlayer() {}, focusFirst() {}, saveLibrary() {},
     saveWatchPosition: (...args) => saved.push(args), resumeSeconds: () => 0,
     refreshLocalAvailability: () => Promise.resolve(), toast() {}, clearInterval,
@@ -97,4 +99,22 @@ test('only the current request can enter the external-player fallback', async ()
   assert.equal(n.fallback.length, 1);
   assert.equal(n.fallback[0][0], '/a.mkv');
   assert.deepEqual(n.stops, [true]);
+});
+
+test('the PiP Next button uses the playing show while browsing and keeps the new episode floating', async () => {
+  const n = navigation();
+  const item = n.items[0];
+  Object.assign(item, { type: 'show', title: 'A — B', seasons: [{ episodes: [
+    { localPath: '/one.mp4', title: 'First' }, { localPath: '/two.mp4', title: 'Second' }
+  ] }] });
+  // Browsing another view while PiP plays is independent of the playing title.
+  n.state.view = { name: 'browse' };
+  const playing = n.playLocalNative(item, 0, 0, true);
+  assert.deepEqual(n.calls[0].args, ['/one.mp4', 'A — B', 0, true, true, 1, 'S1 · E1 — First']);
+  n.calls[0].resolve({ ok: true });
+  await playing;
+  n.emit({ type: 'next', requestId: 1 });
+  assert.deepEqual(n.calls[1].args, ['/two.mp4', 'A — B', 0, true, false, 2, 'S1 · E2 — Second']);
+  assert.equal(n.state.view.name, 'browse');
+  n.calls[1].resolve({ ok: true });
 });
