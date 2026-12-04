@@ -1,7 +1,7 @@
 /* ================= Keyboard navigation ================= */
 import { $, $$ } from './dom.js';
 import { state, isAirClient } from './state.js';
-import { render, goBack, playNextEpisode, dismissUpNext } from './views.js';
+import { render, goBack, playNextEpisode, dismissPlayerOverlay } from './views.js';
 import { openAddModal, openSettings, modalOpen, closeModal } from './modals.js';
 import { toggleChat } from './concierge.js';
 
@@ -74,7 +74,7 @@ document.addEventListener('keydown', e => {
     if (modalOpen()) { closeModal(); return; }
     if (!$('#chat-panel').hidden) { toggleChat(false); return; }
     if (isTyping(e)) { e.target.blur(); focusFirst(); return; }
-    if (dismissUpNext()) return;
+    if (dismissPlayerOverlay()) return;
     if (state.view.name !== 'home') { goBack(); return; }
     return;
   }

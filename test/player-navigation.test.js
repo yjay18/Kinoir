@@ -5,13 +5,18 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { PLAYBACK_STALL_MS, nextEpisode } = require('../js/watchpos.js');
+
+test.beforeEach(t => t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 100000 }));
 
 function navigation() {
   const calls = [], stops = [], fallback = [], saved = [];
   let listener;
   const items = ['a', 'b', 'c'].map(id => ({ id, title: id, type: 'movie', localPath: '/' + id + '.mkv' }));
-  const state = { library: items, watchLog: [], view: { name: 'detail', id: 'a' }, settings: {} };
-  const main = { dataset: {}, hasChildNodes: () => false, classList: { toggle() {} }, contains: () => false };
+  const state = { library: items, watchLog: [], view: { name: 'detail', id: 'a' }, settings: { upNextSeconds: 8 } };
+  const main = { dataset: {}, hasChildNodes: () => false, classList: { toggle() {} }, contains: () => false,
+    innerHTML: '', insertAdjacentHTML(_where, html) { this.innerHTML += html; } };
+  const count = {};
   const source = fs.readFileSync(path.join(__dirname, '../js/views.js'), 'utf8')
     .replace(/^import[\s\S]*?from '[^']+';$/gm, '').replace(/^export /gm, '');
   const context = {
@@ -25,18 +30,23 @@ function navigation() {
     } },
     document: { activeElement: null, body: { classList: { contains: () => false } } },
     matchMedia: () => ({ matches: true }),
-    $: selector => selector === '#view' ? main : null, $$: () => [],
+    $: selector => ({ '#view': main, '#view .player': main, '#view [data-un-count]': count }[selector] || null), $$: () => [],
     hasMissingLocalMedia: () => false, hasMissingLocalFile: () => false, hasLocalDownload: () => false,
     esc: String, episodeCode: (_item, _s, e) => 'S1 · E' + (e + 1), formatDate: String,
-    nextEpisode: (item, s, e) => item.seasons[s]?.episodes[e + 1] ? { s, e: e + 1 } : null,
+    nextEpisode, PLAYBACK_STALL_MS,
+    finishWatching(id, s, e) { return nextEpisode(items.find(i => i.id === id), s, e); },
     isEpisodeAvailable: () => true, noteEpisodeStarted() {},
     hidePop() {}, destroyLocalPlayer() {}, focusFirst() {}, saveLibrary() {},
     saveWatchPosition: (...args) => saved.push(args), resumeSeconds: () => 0,
-    refreshLocalAvailability: () => Promise.resolve(), toast() {}, clearInterval,
+    refreshLocalAvailability: () => Promise.resolve(), enrichDetail: () => Promise.resolve(),
+    bindInsights() {}, bindDownload() {}, toast() {}, clearInterval,
     setTimeout, clearTimeout, setInterval, Date
   };
-  const api = vm.runInNewContext(source + '\nbindView = () => {}; ({ playLocalNative, stopEmbedded, render, state, current: () => embedded });', context);
-  return { ...api, items, calls, stops, fallback, saved, emit: event => listener(event) };
+  const api = vm.runInNewContext(source + `
+    bindView = () => {}; detailHtml = () => ''; syncEpisodeAvailability = () => {};
+    ({ playLocalNative, stopEmbedded, recoverPlayback, dismissPlayerOverlay, playNextEpisode, render, state,
+       current: () => embedded, prompt: () => upNext });`, context);
+  return { ...api, items, calls, stops, fallback, saved, main, count, emit: event => listener(event) };
 }
 
 test('pending playback survives a background render, and events can arrive before IPC resolves', async () => {
@@ -110,6 +120,7 @@ test('the PiP Next button uses the playing show while browsing and keeps the new
   // Browsing another view while PiP plays is independent of the playing title.
   n.state.view = { name: 'browse' };
   const playing = n.playLocalNative(item, 0, 0, true);
+  n.emit({ type: 'pip', value: true, requestId: 1 });
   assert.deepEqual(n.calls[0].args, ['/one.mp4', 'A — B', 0, true, true, 1, 'S1 · E1 — First']);
   n.calls[0].resolve({ ok: true });
   await playing;
@@ -117,4 +128,128 @@ test('the PiP Next button uses the playing show while browsing and keeps the new
   assert.deepEqual(n.calls[1].args, ['/two.mp4', 'A — B', 0, true, false, 2, 'S1 · E2 — Second']);
   assert.equal(n.state.view.name, 'browse');
   n.calls[1].resolve({ ok: true });
+});
+
+test('a slow open stays live and can recover without a second launch', async t => {
+  const n = navigation();
+  const playing = n.playLocalNative(n.items[0]);
+  t.mock.timers.tick(PLAYBACK_STALL_MS - 1);
+  assert.equal(n.current().problem, undefined);
+  t.mock.timers.tick(1);
+  assert.match(n.main.innerHTML, /Still opening the video/);
+  n.render();
+  assert.match(n.main.innerHTML, /data-recovery-action="retry"/);
+  n.emit({ requestId: 1, type: 'loaded' });
+  n.render();
+  assert.doesNotMatch(n.main.innerHTML, /data-player-recovery|Opening video/);
+  n.calls[0].resolve({ ok: true });
+  await playing;
+  assert.equal(n.calls.length, 1);
+  assert.deepEqual(n.stops, []);
+});
+
+test('a failed attempt retries at its last playhead and ignores its late events and reply', async () => {
+  const n = navigation();
+  const first = n.playLocalNative(n.items[0]);
+  n.emit({ requestId: 1, type: 'loaded' });
+  n.emit({ requestId: 1, type: 'time', value: 17 });
+  n.emit({ requestId: 1, type: 'error' });
+  assert.match(n.main.innerHTML, /Couldn’t play this file/);
+  n.emit({ requestId: 1, type: 'loaded' });
+  n.recoverPlayback('retry');
+  assert.equal(n.calls[1].args[0], '/a.mkv');
+  assert.equal(n.calls[1].args[2], 17);
+  n.calls[0].resolve({ ok: false });
+  await first;
+  assert.equal(n.current().requestId, 2);
+  assert.deepEqual(n.fallback, []);
+  n.calls[1].resolve({ ok: true });
+});
+
+test('dismissing a stalled PiP cancels it and leaves the library where it was', async t => {
+  const n = navigation();
+  n.state.view = { name: 'browse' };
+  const playing = n.playLocalNative(n.items[0], 0, 0, true);
+  t.mock.timers.tick(PLAYBACK_STALL_MS);
+  assert.match(n.main.innerHTML, /player-notice-floating/);
+  assert.equal(n.dismissPlayerOverlay(), true);
+  n.calls[0].resolve({ ok: false });
+  await playing;
+  assert.equal(n.current(), null);
+  assert.equal(n.state.view.name, 'browse');
+  assert.deepEqual(n.stops, [true]);
+  assert.deepEqual(n.fallback, []);
+});
+
+function twoEpisodes(n) {
+  return Object.assign(n.items[0], { type: 'show', seasons: [{ episodes: [
+    { title: 'First', localPath: '/one.mp4' }, { title: 'Second', localPath: '/two.mp4' }
+  ] }] });
+}
+
+for (const seconds of [5, 8, 15]) {
+  test('Up Next advances exactly once after ' + seconds + ' seconds across a re-render', async t => {
+    const n = navigation();
+    n.state.settings.upNextSeconds = seconds;
+    const playing = n.playLocalNative(twoEpisodes(n));
+    n.calls[0].resolve({ ok: true });
+    await playing;
+    n.emit({ requestId: 1, type: 'eof' });
+    assert.match(n.main.innerHTML, /Second/);
+    t.mock.timers.tick(2000);
+    n.render();
+    assert.ok(n.main.innerHTML.includes(`max="${seconds}" value="${seconds - 2}"`));
+    t.mock.timers.tick((seconds - 2) * 1000 - 1);
+    assert.equal(n.calls.length, 1);
+    t.mock.timers.tick(1);
+    assert.equal(n.calls[1].args[0], '/two.mp4');
+    t.mock.timers.tick(16000);
+    assert.equal(n.calls.length, 2);
+    n.calls[1].resolve({ ok: true });
+  });
+}
+
+test('manual Up Next stays available in PiP and Play now keeps the episode floating', async t => {
+  const n = navigation();
+  n.state.settings.upNextSeconds = 0;
+  n.state.view = { name: 'browse' };
+  const playing = n.playLocalNative(twoEpisodes(n), 0, 0, true);
+  n.calls[0].resolve({ ok: true });
+  await playing;
+  n.emit({ requestId: 1, type: 'eof' });
+  t.mock.timers.tick(60000);
+  n.render();
+  assert.equal(n.calls.length, 1);
+  assert.doesNotMatch(n.main.innerHTML, /data-un-count/);
+  assert.equal(n.playNextEpisode(), true);
+  assert.equal(n.calls[1].args[0], '/two.mp4');
+  assert.equal(n.calls[1].args[3], true);
+  n.calls[1].resolve({ ok: true });
+});
+
+test('Cancel returns to episode details and discards the pending countdown', async t => {
+  const n = navigation();
+  const playing = n.playLocalNative(twoEpisodes(n));
+  n.calls[0].resolve({ ok: true });
+  await playing;
+  n.emit({ requestId: 1, type: 'eof' });
+  assert.equal(n.dismissPlayerOverlay(), true);
+  assert.equal(n.state.view.name, 'detail');
+  t.mock.timers.tick(16000);
+  assert.equal(n.calls.length, 1);
+});
+
+test('choosing another player from recovery respects manual advance and invalidates the embedded attempt', async () => {
+  const n = navigation();
+  n.state.settings.upNextSeconds = 0;
+  const playing = n.playLocalNative(twoEpisodes(n));
+  n.emit({ type: 'error', requestId: 1 });
+  n.recoverPlayback('external');
+  n.calls[0].resolve({ ok: false });
+  await playing;
+  assert.equal(n.current(), null);
+  assert.equal(n.state.view.name, 'detail');
+  assert.equal(n.fallback.length, 1);
+  assert.equal(n.fallback[0][0], '/one.mp4');
+  assert.equal(n.fallback[0][2].length, 0);
 });

@@ -532,6 +532,7 @@ main { width: 100%; padding: 118px var(--page-gutter) 90px; outline: none; }
 
 /* ---------- Player ---------- */
 .player { position: fixed; inset: 0; z-index: 80; background: #000;
+  color: var(--text);
   --text: rgba(255, 255, 255, 0.94); --text-dim: rgba(255, 255, 255, 0.62);
   --glass: rgba(18, 20, 28, 0.62); --stroke: rgba(255, 255, 255, 0.16);
   display: flex; flex-direction: column; }
@@ -545,13 +546,22 @@ main { width: 100%; padding: 118px var(--page-gutter) 90px; outline: none; }
 .up-next { position: absolute; right: 28px; bottom: 96px; z-index: 3; width: min(340px, calc(100vw - 56px));
   padding: 16px 18px; display: grid; gap: 10px; animation: up-next-in var(--dur-slow) var(--ease-out); }
 .up-next .un-kicker { color: var(--text-dim); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em; }
-.up-next .un-title { font-weight: 700; overflow-wrap: anywhere; }
-.up-next .un-bar { height: 3px; border-radius: 3px; overflow: hidden; background: rgba(255, 255, 255, 0.16); }
-.up-next .un-bar i { display: block; height: 100%; transform-origin: left;
-  background: linear-gradient(90deg, var(--accent), var(--accent-2)); animation: up-next-count 8s linear forwards; }
+.up-next .un-title { font-size: 1.15rem; font-weight: 700; overflow-wrap: anywhere; }
+.up-next .un-episode { margin-top: 3px; color: var(--text-dim); overflow-wrap: anywhere; }
+.up-next .un-bar { appearance: none; width: 100%; height: 3px; border: 0; border-radius: 3px; overflow: hidden; }
+.un-bar::-webkit-progress-bar { background: rgba(255, 255, 255, 0.16); }
+.un-bar::-webkit-progress-value { background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+.un-bar::-moz-progress-bar { background: var(--accent); }
 @keyframes up-next-in { from { opacity: 0; transform: translateY(12px); } }
-@keyframes up-next-count { to { transform: scaleX(0); } }
-@media (prefers-reduced-motion: reduce) { .up-next, .up-next .un-bar i { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .up-next { animation: none; } }
+.player-notice-centered, .player-recovery { position: absolute; inset: 50% auto auto 50%; translate: -50% -50%;
+  z-index: 4; width: min(440px, calc(100vw - 40px)); padding: 22px; border-radius: 18px; display: grid; gap: 14px; }
+.player-recovery h2, .player-recovery p { margin: 0; }
+.player-recovery h2 { font-size: 1.2rem; }
+.player-recovery p { color: var(--text-dim); font-size: 0.9rem; overflow-wrap: anywhere; }
+.player-recovery h2 + p { margin-top: 5px; }
+.player-recovery .hero-actions { margin: 0; flex-wrap: wrap; }
+.player-notice-floating { position: fixed; inset: auto 20px 20px auto; translate: none; z-index: 12; }
 /* Subtitle search: sits in the strip the embedded video leaves free on the right. */
 .sub-panel { position: absolute; top: 12px; right: 12px; bottom: 12px; width: 356px; z-index: 3;
   display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 20px; }

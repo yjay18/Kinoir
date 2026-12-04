@@ -2,6 +2,7 @@
    A watchLog entry is {itemId, s, e, ts, pos?, dur?} with pos/dur in seconds. */
 
 export const FINISHED = 0.92;        // past this the credits are rolling: count it as watched
+export const PLAYBACK_STALL_MS = 12000;
 
 // Seconds to resume from, or 0 to start over (too early, finished, or another episode).
 export function resumeSeconds(log, s = 0, e = 0) {

@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { isDrivePath } = require('./drive');
+const { PLAYBACK_STALL_MS } = require('../js/watchpos.js');
 
 const TOP_INSET = 0;             // the video fills the window; its own controls carry Back and the title
 const KEYS = {                   // keys mpv would otherwise handle itself -> messages back to Kinoir
@@ -63,6 +64,37 @@ function destroy() {
   return stopping;
 }
 
+// Uncover the renderer while the next file is checked, including slow cloud folders.
+function prepareReplacement() {
+  if (!session) return;
+  clearTimeout(session.bufferTimer);
+  if (!session.loaded) { stop(false); return; }
+  session.replacing = true;
+  addon.hide();
+  addon.command(['set', 'pause', 'yes']);
+  preventSleep(false);
+}
+
+function updateBuffering(current) {
+  if (current.started && current.buffering && !current.paused && !current.ended) {
+    if (!current.bufferTimer && !current.stalled) current.bufferTimer = setTimeout(() => {
+      if (session !== current || current.replacing) return;
+      current.stalled = true;
+      addon.hide();
+      preventSleep(false);
+      current.onEvent({ type: 'stalled', requestId: current.requestId });
+    }, PLAYBACK_STALL_MS);
+  } else {
+    clearTimeout(current.bufferTimer);
+    current.bufferTimer = null;
+    if (current.stalled && !current.ended && addon.reveal()) {
+      current.stalled = false;
+      preventSleep(!current.paused);
+      current.onEvent({ type: 'resumed', requestId: current.requestId });
+    }
+  }
+}
+
 // Picture-in-picture gives Kinoir its window back.
 function setPip(on) {
   if (!session || session.pip === on) return;
@@ -97,10 +129,10 @@ function leaveNativeFullScreen(win) {
 // Returns false if superseded or stopped while waiting for teardown/fullscreen.
 async function play(win, file, { title = '', start = 0, pip = false, hasNext = false, requestId, episode = '' } = {}, packsRoot, onEvent) {
   if (process.platform !== 'darwin' || !load()) throw new Error('embedded player is not built');
-  if (!fs.existsSync(file)) throw new Error('file not found');
   const libs = libPaths(packsRoot);
   if (!libs.length) throw new Error('mpv is not installed');
   const previous = session;
+  clearTimeout(previous?.bufferTimer);
   const current = { win, onEvent, requestId, id: ++loadId, pip: Boolean(previous?.pip),
     loaded: false, paused: true, ended: false };
   session = current;
@@ -119,17 +151,26 @@ async function play(win, file, { title = '', start = 0, pip = false, hasNext = f
     let lastTime = 0;
     const emit = event => onEvent({ ...event, requestId });
     addon.start(libs, win.getNativeWindowHandle(), TOP_INSET, (type, value, id) => {
-      if (session !== current || id !== current.id) return;
-      if (type === 'attached') {
-        if (!current.pip) enterFullScreen(win);
+      if (session !== current || current.replacing || id !== current.id) return;
+      if (type === 'attached' || type === 'playback-restart') {
+        if (type === 'attached' && !current.pip) enterFullScreen(win);
+        if (type === 'playback-restart' && current.loaded) current.restarted = true;
+        if (current.restarted && !current.started && !current.ended && addon.reveal()) {
+          current.started = true;
+          emit({ type: 'loaded' });
+          updateBuffering(current);
+        } else if (current.stalled) updateBuffering(current);
       } else if (type === 'file-loaded') {
         current.loaded = true;
-        emit({ type: 'loaded' });
+      } else if (type === 'paused-for-cache') {
+        current.buffering = value;
+        updateBuffering(current);
       } else if (type === 'pause') {
         current.paused = value;
-        preventSleep(current.loaded && !current.paused && !current.ended);
+        preventSleep(current.loaded && !current.paused && !current.ended && !current.stalled);
+        updateBuffering(current);
       } else if (type === 'time-pos') {
-        if (!current.loaded || Date.now() - lastTime < 1000 || !(value >= 0)) return;
+        if (!current.started || current.ended || Date.now() - lastTime < 1000 || !(value >= 0)) return;
         lastTime = Date.now();
         emit({ type: 'time', value });
       } else if (type === 'duration') {
@@ -137,6 +178,7 @@ async function play(win, file, { title = '', start = 0, pip = false, hasNext = f
       } else if (type === 'eof-reached') {
         if (value && current.loaded && !current.ended) {
           current.ended = true;
+          clearTimeout(current.bufferTimer);
           preventSleep(false);
           emit({ type: 'eof' });
         }
@@ -151,10 +193,12 @@ async function play(win, file, { title = '', start = 0, pip = false, hasNext = f
       } else if (type === 'message') emit({ type: value });
       else if (type === 'error' && !current.ended) {
         current.ended = true;
+        clearTimeout(current.bufferTimer);
         preventSleep(false);
         emit({ type });
       }
       else if (type === 'shutdown') {
+        clearTimeout(current.bufferTimer);
         session = null;
         destroy();
         emit({ type: 'closed' });
@@ -189,12 +233,14 @@ function leaveFullScreen(win = restoreWindowed) {
 }
 
 function hide() {
+  clearTimeout(session?.bufferTimer);
   if (addon && session) addon.hide();
   preventSleep(false);
   session = null;
 }
 
 function stop(restore = true) {
+  clearTimeout(session?.bufferTimer);
   session = null;
   if (restore) leaveFullScreen();
   return destroy();
@@ -213,4 +259,4 @@ const command = args => {
 
 function addSubtitle(file) { if (session) addon.command(['sub-add', file, 'select']); }
 
-module.exports = { play, stop, hide, quote, loadOptions, setPip, togglePip: () => setPip(!session?.pip), setRight, addSubtitle, command, isOpen: () => Boolean(session) };
+module.exports = { play, prepareReplacement, stop, hide, quote, loadOptions, setPip, togglePip: () => setPip(!session?.pip), setRight, addSubtitle, command, isOpen: () => Boolean(session) };

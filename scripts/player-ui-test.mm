@@ -9,6 +9,28 @@ static NSWindow *videoWindow() {
   return nil;
 }
 
+static napi_value movePipToDisplay(napi_env env, napi_callback_info info) {
+  size_t count = 1;
+  napi_value arg;
+  uint32_t displayID;
+  napi_get_cb_info(env, info, &count, &arg, NULL, NULL);
+  NSWindow *w = videoWindow();
+  if (count && napi_get_value_uint32(env, arg, &displayID) == napi_ok && w && !w.parentWindow) {
+    for (NSScreen *screen in NSScreen.screens) {
+      if ([screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue] != displayID) continue;
+      NSRect area = screen.visibleFrame;
+      [w setFrameOrigin:NSMakePoint(NSMidX(area) - NSWidth(w.frame) / 2, NSMidY(area) - NSHeight(w.frame) / 2)];
+      if (!NSPointInRect(NSMakePoint(NSMidX(w.frame), NSMidY(w.frame)), screen.frame)) {
+        NSString *message = [NSString stringWithFormat:@"PiP landed at %@ outside destination %@", NSStringFromRect(w.frame), NSStringFromRect(screen.frame)];
+        napi_throw_error(env, NULL, message.UTF8String);
+      }
+      return NULL;
+    }
+  }
+  napi_throw_error(env, NULL, "Floating test window or destination display unavailable");
+  return NULL;
+}
+
 static napi_value capture(napi_env env, napi_callback_info info) {
   NSWindow *window = videoWindow();
   if (!window) { napi_throw_error(env, NULL, "No visible player window"); return NULL; }
@@ -111,22 +133,28 @@ static napi_value control(napi_env env, napi_callback_info info) {
   return result;
 }
 
-// A rotation click writes macOS defaults even when the smoke's launch argument overrides reads.
-static id originalRotation;
-static napi_value restoreRotation(napi_env env, napi_callback_info info) {
+// The smoke runs under Electron's bundle ID. Restore both defaults after exercising the controls.
+static NSDictionary *originalPictureDefaults;
+static napi_value restorePictureDefaults(napi_env env, napi_callback_info info) {
   NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-  if (originalRotation) [defaults setObject:originalRotation forKey:@"KinoirVideoRotation"];
-  else [defaults removeObjectForKey:@"KinoirVideoRotation"];
+  for (NSString *key in @[@"KinoirVideoRotation", @"KinoirDisplayProfiles"]) {
+    if (originalPictureDefaults[key]) [defaults setObject:originalPictureDefaults[key] forKey:key];
+    else [defaults removeObjectForKey:key];
+  }
   return NULL;
 }
 
 NAPI_MODULE_INIT() {
-  originalRotation = [NSUserDefaults.standardUserDefaults persistentDomainForName:NSBundle.mainBundle.bundleIdentifier][@"KinoirVideoRotation"];
+  NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+  originalPictureDefaults = [defaults persistentDomainForName:NSBundle.mainBundle.bundleIdentifier];
+  [defaults removeObjectForKey:@"KinoirDisplayProfiles"];
+  [defaults setInteger:90 forKey:@"KinoirVideoRotation"];
   napi_property_descriptor p[] = {
     {"capture", NULL, capture, NULL, NULL, NULL, napi_default, NULL},
     {"control", NULL, control, NULL, NULL, NULL, napi_default, NULL},
-    {"restoreRotation", NULL, restoreRotation, NULL, NULL, NULL, napi_default, NULL}
+    {"movePipToDisplay", NULL, movePipToDisplay, NULL, NULL, NULL, napi_default, NULL},
+    {"restorePictureDefaults", NULL, restorePictureDefaults, NULL, NULL, NULL, napi_default, NULL}
   };
-  napi_define_properties(env, exports, 3, p);
+  napi_define_properties(env, exports, sizeof(p) / sizeof(p[0]), p);
   return exports;
 }

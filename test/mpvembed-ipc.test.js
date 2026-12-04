@@ -14,7 +14,7 @@ function ipc() {
     mainWindow: { webContents: { send() {} } }, PACKS_ROOT: '/packs', path,
     process: { env: {} },
     isApprovedLibraryVideo: () => new Promise(resolve => approvals.push(resolve)),
-    mpvembed: { play: async (_win, file) => { plays.push(file); return true; }, stop: async () => {} }
+    mpvembed: { prepareReplacement() {}, play: async (_win, file) => { plays.push(file); return true; }, stop: async () => {} }
   });
   return { handlers, approvals, plays,
     play: (requestId, file) => handlers['play-embedded']({}, { requestId, path: file }) };

@@ -1,6 +1,6 @@
 /* Native macOS regression: generated clips only, with disposable app data.
    Run after build:mpv-embed; requires ffmpeg and an installed libmpv. */
-const { app, BrowserWindow, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, powerSaveBlocker, screen } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -60,10 +60,10 @@ function attached(pip = false) {
 }
 
 app.whenReady().then(async () => {
-  let win;
+  let win, ui, expectedRotation;
   try {
     const settings = process.argv.includes('--check-ui') && require('./smoke-player-settings');
-    const ui = settings && settings.buildWindowHelper(tmp);
+    if (settings) ui = settings.buildWindowHelper(tmp);
     const clips = ['640x360', '320x480'].map((size, i) => {
       const file = path.join(tmp, 'episode-' + i + '.mp4');
       execFileSync(process.env.FFMPEG_PATH || 'ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
@@ -75,15 +75,18 @@ app.whenReady().then(async () => {
     await win.loadURL('data:text/html,<title>Kinoir player regression</title>');
     if (ui) {
       app.focus({ steal: true });
-      try { await settings.checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached, waitFor }); }
-      finally { ui.restoreRotation(); }
-      console.log('Player settings passed: all rotations, flips, fit/fill, speed, tracks, subtitle adjustments and compact PiP.');
+      console.log('Attached displays for profile checks:', screen.getAllDisplays().length);
+      await settings.checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached, waitFor });
+      expectedRotation = 'rotation-90';
+      console.log('Player settings passed: rotations, flips, fit/fill, saved display profile, speed, tracks, subtitles and compact PiP.');
     }
     const play = async (id, index) => {
       assert.equal(await player.play(win, clips[index], { requestId: id, title: 'Test ' + id }, '', onEvent), true);
       await eventFor(id, 'loaded');
       player.command(['expand-properties', 'script-message', 'kinoir', 'rotation-${video-rotate}']);
-      await eventFor(id, 'rotation-90');
+      const rotation = await waitFor(() => events.find(e => e.requestId === id && /^rotation-(0|90|180|270)$/.test(e.type)), 'rotation');
+      expectedRotation ??= rotation.type;
+      assert.equal(rotation.type, expectedRotation);
       const duration = await eventFor(id, 'duration');
       assert.ok(Math.abs(duration.value - (index ? 4 : 3)) < 0.1, 'duration belongs to incoming episode');
       await eventFor(id, 'time');
@@ -150,6 +153,7 @@ app.whenReady().then(async () => {
     process.exitCode = 1;
   } finally {
     await player.stop();
+    ui?.restorePictureDefaults();
     win?.destroy();
     fs.rmSync(tmp, { recursive: true, force: true });
     app.exit(process.exitCode || 0);

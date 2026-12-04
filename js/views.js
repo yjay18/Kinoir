@@ -22,7 +22,7 @@ import {
   markWatchedThrough, setSeasonWatched, noteEpisodeStarted, formatRuntime, finishWatching,
   saveWatchPosition
 } from './progress.js';
-import { resumeSeconds, watchFraction, formatClock, timeLeftLabel, nextEpisode } from './watchpos.js';
+import { resumeSeconds, watchFraction, formatClock, timeLeftLabel, nextEpisode, PLAYBACK_STALL_MS } from './watchpos.js';
 import {
   hasLocalDownload, hasMissingLocalFile, hasMissingLocalMedia,
   scheduleLocalAvailabilityRefresh, refreshLocalAvailability
@@ -88,20 +88,22 @@ export function render() {
     const preserveTextFocus = activeElement?.isConnected && !main.contains(activeElement) &&
       activeElement.matches?.('input, textarea, select, [contenteditable="true"]');
     hidePop();
-    clearInterval(upNextTimer);
+    if (upNext && !upNext.pip && upNext.view !== state.view) clearUpNext();
     if (!(state.view.name === 'player' && state.view.embedded) && !embedded?.pip) stopEmbedded(true);
     destroyLocalPlayer();
     if (state.view.name === 'home')   main.innerHTML = homeHtml();
     if (state.view.name === 'detail') main.innerHTML = detailHtml(state.view.id);
     if (state.view.name === 'picker') main.innerHTML = pickerHtml();
     if (state.view.name === 'player') {
-      main.innerHTML = playerHtml(state.view);
+      main.innerHTML = upNext && !upNext.pip ? '<div class="player"></div>' : playerHtml(state.view);
       const { id, s = 0, e = 0 } = state.view;
-      if (!state.view.embedded && localPathFor(state.library.find(i => i.id === id), s, e)) {
+      if (!upNext && !state.view.embedded && localPathFor(state.library.find(i => i.id === id), s, e)) {
         initLocalPlayer(id, s, e);
         $('#local-video')?.addEventListener('ended', () => showUpNext(id, s, e));
       }
     }
+    if (upNext) drawUpNext();
+    if (embedded?.problem) drawRecovery();
     bindView();
     const viewItem = state.view.name === 'detail' ? state.library.find(i => i.id === state.view.id) : null;
     if (state.view.name === 'home') bindSmartRows(main);
@@ -713,11 +715,13 @@ function playerHtml({ id, s, e, embedded: inWindow }) {
     link = ep?.link;
     sub = `${episodeLabel(item, s, e)}${ep?.airdate ? ` · ${formatDate(ep.airdate)}` : ''}`;
   }
-  if (item.type === 'show') {
-    noteEpisodeStarted(item, s ?? 0, e ?? 0);
-    saveLibrary();
+  if (!inWindow) {
+    if (item.type === 'show') {
+      noteEpisodeStarted(item, s ?? 0, e ?? 0);
+      saveLibrary();
+    }
+    rememberWatchPosition(id, s ?? 0, e ?? 0);
   }
-  rememberWatchPosition(id, s ?? 0, e ?? 0);
 
   const next = item.type === 'show' && nextEpisode(item, s ?? 0, e ?? 0, isEpisodeAvailable);
   const top = `<div class="player-top glass">
@@ -729,8 +733,8 @@ function playerHtml({ id, s, e, embedded: inWindow }) {
         <svg class="pt-next" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5l9 7-9 7zM17 5v14"/></svg> <kbd>N</kbd></button>` : ''}
     </div>`;
 
-  if (inWindow) return `<div class="player">${embedded?.ready ? '' :
-    `${top}<div class="player-status" data-embedded-status>Opening video…</div>`}</div>`;
+  if (inWindow) return `<div class="player">${embedded?.ready || embedded?.problem ? '' :
+    `<div data-embedded-opening>${top}<div class="player-status" role="status">Opening video…</div></div>`}</div>`;
   if (localPath) {
     return `<div class="player">
       ${top}
@@ -766,9 +770,23 @@ function playerHtml({ id, s, e, embedded: inWindow }) {
 }
 
 /* ---- next episode + "Up next" countdown ---- */
-let upNextTimer = 0;
+let upNext = null;
+
+function clearUpNext() {
+  if (!upNext) return;
+  clearInterval(upNext.timer);
+  upNext = null;
+  $('#view .up-next')?.remove();
+}
 
 export function playNextEpisode(source = state.view) {
+  if (upNext) {
+    const { id, next, pip } = upNext;
+    clearUpNext();
+    const started = playEpisode(id, next.s, next.e, pip);
+    if (!started && !pip) goBack();
+    return started;
+  }
   if (source.name !== 'player' && source !== embedded) return false;
   const { id, s = 0, e = 0 } = source;
   const item = state.library.find(i => i.id === id);
@@ -777,40 +795,60 @@ export function playNextEpisode(source = state.view) {
   return playEpisode(id, next.s, next.e, source.pip);      // same player chain; starting it ticks the one before
 }
 
-// Escape closes whatever is floating over the player first: the subtitle panel or the Up next card.
-export function dismissUpNext() {
+// Escape dismisses the active player overlay before navigating away.
+export function dismissPlayerOverlay() {
   if (closeSubPanel()) return true;
-  clearInterval(upNextTimer);
-  const card = $('#view .up-next');
-  card?.remove();
-  return Boolean(card);
+  if (embedded?.problem) { recoverPlayback('back'); return true; }
+  if (!upNext) return false;
+  const pip = upNext.pip;
+  clearUpNext();
+  if (!pip) goBack();
+  return true;
 }
 
 // The video ended: tick it, then offer the next episode with a short countdown.
-function showUpNext(id, s, e) {
-  dismissUpNext();                             // a replayed ending must not stack cards
-  const item = state.library.find(i => i.id === id);
+function showUpNext(id, s, e, pip = false) {
+  if (upNext) return;
+  closeSubPanel();
   const next = finishWatching(id, s, e);
-  const player = $('#view .player');
-  if (!item || !next || !player || state.view.name !== 'player') return;
-  let left = 8;
-  player.insertAdjacentHTML('beforeend', `<div class="up-next glass" role="region" aria-label="Up next">
-    <div class="un-kicker">Up next in <span data-un-count aria-live="off">${left}</span>s</div>
-    <div class="un-title">${esc(episodeLabel(item, next.s, next.e))}</div>
-    <div class="un-bar"><i></i></div>
+  if (!next || (!pip && state.view.name !== 'player')) {
+    if (pip) render();
+    return;
+  }
+  const seconds = state.settings.upNextSeconds;
+  const prompt = upNext = { id, next, pip, view: state.view, seconds, deadline: Date.now() + seconds * 1000 };
+  if (pip) render();
+  else {
+    drawUpNext();
+    $('#view .up-next [data-next-episode]')?.focus({ preventScroll: true });
+  }
+  if (seconds) prompt.timer = setInterval(() => {
+    if (upNext !== prompt) return;
+    const left = (prompt.deadline - Date.now()) / 1000;
+    if (left <= 0) { playNextEpisode(); return; }
+    const count = $('#view [data-un-count]');
+    if (count) count.textContent = Math.ceil(left);
+    const bar = $('#view .un-bar');
+    if (bar) bar.value = left;
+  }, 250);
+}
+
+function drawUpNext() {
+  const { id, next, pip, seconds, deadline } = upNext;
+  const item = state.library.find(i => i.id === id);
+  if (!item) { clearUpNext(); return; }
+  const left = Math.max(0, (deadline - Date.now()) / 1000);
+  const host = $(pip ? '#view' : '#view .player');
+  const placement = pip ? 'player-notice-floating' : (state.view.embedded ? 'player-notice-centered' : '');
+  host?.insertAdjacentHTML('beforeend', `<div class="up-next glass ${placement}" role="region" aria-label="Up next">
+    <div class="un-kicker">Up next${seconds ? ` in <span data-un-count>${Math.ceil(left)}</span>s` : ''}</div>
+    <div><div class="un-title">${esc(item.title)}</div><div class="un-episode">${esc(episodeLabel(item, next.s, next.e))}</div></div>
+    ${seconds ? `<progress class="un-bar" max="${seconds}" value="${left}" aria-hidden="true"></progress>` : ''}
     <div class="hero-actions" data-navrow>
       <button class="pill-btn small accent focusable" data-next-episode>Play now</button>
       <button class="pill-btn small focusable" data-up-next-cancel>Cancel <kbd>⎋</kbd></button>
     </div>
   </div>`);
-  $('#view .up-next [data-next-episode]').focus({ preventScroll: true });
-  clearInterval(upNextTimer);
-  upNextTimer = setInterval(() => {
-    const count = $('#view [data-un-count]');
-    if (!count) { clearInterval(upNextTimer); return; }
-    if (--left <= 0) playNextEpisode();        // render() clears the timer
-    else count.textContent = left;
-  }, 1000);
 }
 
 export function rememberWatchPosition(id, s = 0, e = 0) {
@@ -848,10 +886,44 @@ let embeddedScreen = false;      // the window went fullscreen for playback and 
 function stopEmbedded(restore = false) {
   if (!embedded && !(restore && embeddedScreen)) return;
   embeddedRequest++;
+  clearTimeout(embedded?.openingTimer);
+  $('#view [data-player-recovery]')?.remove();
   flushEmbedded();
   embedded = null;
   if (restore) embeddedScreen = false;
   window.kinoir.stopEmbedded(restore);
+}
+
+function drawRecovery(focusRetry = false) {
+  const { id, s, e, pip, problem } = embedded;
+  const item = state.library.find(i => i.id === id);
+  if (!item) return;
+  $('#view [data-player-recovery]')?.remove();
+  $('#view [data-embedded-opening]')?.remove();
+  const title = { opening: 'Still opening the video', buffering: 'Waiting for more video', failed: 'Couldn’t play this file' }[problem];
+  const label = item.type === 'show' ? `${item.title} · ${episodeLabel(item, s, e)}` : item.title;
+  const host = $(pip ? '#view' : '#view .player');
+  host?.insertAdjacentHTML('beforeend', `<section class="player-recovery glass${pip ? ' player-notice-floating' : ''}" data-player-recovery aria-label="Playback recovery">
+    <div role="status"><h2>${title}</h2><p>${esc(label)}</p></div>
+    ${problem === 'opening' ? '<p>Playback will start when the file is ready.</p>' : ''}
+    ${problem === 'buffering' ? '<p>Playback will resume when more data arrives.</p>' : ''}
+    <div class="hero-actions" data-navrow>
+      <button class="pill-btn small accent focusable" data-recovery-action="retry">Retry</button>
+      <button class="pill-btn small focusable" data-recovery-action="external">Open in another player</button>
+      <button class="pill-btn small focusable" data-recovery-action="back">${pip ? 'Dismiss' : 'Back'}</button>
+    </div></section>`);
+  if (focusRetry && !pip && !$('#modal-root .modal'))
+    $('#view [data-recovery-action="retry"]')?.focus({ preventScroll: true });
+}
+
+function recoverPlayback(action) {
+  if (!embedded?.problem) return;
+  const { id, s, e, pip, pos } = embedded;
+  const item = state.library.find(i => i.id === id);
+  if (action === 'retry' && item) { playLocalNative(item, s, e, pip, pos); return; }
+  stopEmbedded(true);
+  if (!pip) goBack();
+  if (action === 'external' && item) playInIina(item, s, e, pip);
 }
 
 /* ---- online subtitle search (side panel beside the embedded video) ---- */
@@ -927,22 +999,34 @@ async function pickSubtitle(index) {
 }
 
 window.kinoir?.onEmbeddedEvent?.(ev => {
-  if (!embedded || ev.requestId !== embedded.requestId) return;
-  const { id, s, e } = embedded;
-  if (ev.type === 'loaded') {
+  if (!embedded || ev.requestId !== embedded.requestId || embedded.problem === 'failed') return;
+  const { id, s, e, pip } = embedded;
+  if (ev.type === 'loaded' || ev.type === 'resumed') {
+    clearTimeout(embedded.openingTimer);
     embedded.ready = true;
-    $('#view [data-embedded-status]')?.remove();
+    embedded.problem = null;
+    $('#view [data-player-recovery]')?.remove();
+    $('#view [data-embedded-opening]')?.remove();
+    return;
+  }
+  if (ev.type === 'stalled' || ev.type === 'error') {
+    closeSubPanel();
+    clearTimeout(embedded.openingTimer);
+    embedded.problem = ev.type === 'error' ? 'failed' : 'buffering';
+    if (ev.type === 'error') { flushEmbedded(); window.kinoir.stopEmbedded(false); }
+    drawRecovery(true);
     return;
   }
   if (ev.type === 'pip') {                      // mini-player on: browse freely; off: back to the player
     embedded.pip = ev.value;
-    state.view = ev.value ? { name: 'detail', id } : { name: 'player', id, s, e, embedded: true };
-    render();
+    if (!ev.value || state.view.name === 'player') {
+      state.view = ev.value ? { name: 'detail', id } : { name: 'player', id, s, e, embedded: true };
+      render();
+    }
     return;
   }
   if (ev.type === 'subs') { openSubPanel(); return; }
-  if (embedded.pip && ['back', 'closed', 'eof', 'error'].includes(ev.type)) {   // mini-player closed or finished
-    if (ev.type === 'eof') { embedded.pos = 0; finishWatching(id, s, e); }
+  if (pip && ['back', 'closed'].includes(ev.type)) {
     stopEmbedded(true);
     if (state.view.name !== 'player') render();
     return;
@@ -955,22 +1039,20 @@ window.kinoir?.onEmbeddedEvent?.(ev => {
   else if (ev.type === 'next') playNextEpisode(embedded);
   else if (ev.type === 'eof') {                 // hide the video, then offer the next episode
     embedded.pos = 0;
-    flushEmbedded();
-    embedded = null;
-    window.kinoir.hideEmbedded();
-    showUpNext(id, s, e);
-    if (!$('#view .up-next')) goBack();
-  } else if (ev.type === 'error') {             // mpv could not play it: next player in the chain
-    embedded.pos = 0;
-    stopEmbedded();
-    const item = state.library.find(i => i.id === id);
-    if (item) playInIina(item, s, e);
+    clearTimeout(embedded.openingTimer);
+    $('#view [data-player-recovery]')?.remove();
+    if (pip) stopEmbedded(true);
+    else { embedded = null; window.kinoir.hideEmbedded(); }
+    showUpNext(id, s, e, pip);
+    if (!upNext && !pip) goBack();
   }
 });
 
 // Local files in the desktop app: mpv inside the window, else IINA, else the in-app player.
-async function playLocalNative(item, s = 0, e = 0, pip = Boolean(state.settings.alwaysPip)) {
+async function playLocalNative(item, s = 0, e = 0, pip = Boolean(state.settings.alwaysPip), retryFrom) {
   const requestId = ++embeddedRequest;
+  clearUpNext();
+  clearTimeout(embedded?.openingTimer);
   flushEmbedded();
   embedded = null;                 // ignore the old video's events while the new one starts
   const p = localPathFor(item, s, e);
@@ -981,38 +1063,44 @@ async function playLocalNative(item, s = 0, e = 0, pip = Boolean(state.settings.
   }
   rememberWatchPosition(item.id, s, e);
   if (window.kinoir.playEmbedded) {
-    const start = resumeSeconds(state.watchLog.find(w => w.itemId === item.id), s, e);
+    const start = retryFrom ?? resumeSeconds(state.watchLog.find(w => w.itemId === item.id), s, e);
     const hasNext = item.type === 'show' && Boolean(nextEpisode(item, s, e, isEpisodeAvailable));
-    const pending = embedded = { id: item.id, s, e, pos: 0, dur: 0, saved: Date.now(), pip, requestId, ready: false };
+    const pending = embedded = { id: item.id, s, e, pos: start, dur: 0, saved: Date.now(), pip, requestId, ready: false };
+    pending.openingTimer = setTimeout(() => {
+      if (embedded !== pending || pending.ready || pending.problem) return;
+      pending.problem = 'opening';
+      drawRecovery(true);
+    }, PLAYBACK_STALL_MS);
     embeddedScreen = true;
     if (!pip) state.view = { name: 'player', id: item.id, s, e, embedded: true };
     render();
     const episode = item.type === 'show' ? episodeLabel(item, s, e) : '';
     const r = await window.kinoir.playEmbedded(p, item.title, start, pip, hasNext, requestId, episode).catch(() => null);
-    if (requestId !== embeddedRequest || embedded !== pending || r?.ok) return;
+    if (requestId !== embeddedRequest || embedded !== pending || pending.problem === 'failed' || r?.ok) return;
     stopEmbedded(true);        // don't leave the old video orphaned
     if (r?.cancelled) return;
   }
-  playInIina(item, s, e);
+  playInIina(item, s, e, pip);
 }
 
 const nativeLabel = (item, s, e) =>
   item.type === 'show' ? `${item.title} — ${episodeCode(item, s, e, '')}` : item.title;
 
-function playInIina(item, s = 0, e = 0) {
+function playInIina(item, s = 0, e = 0, pip = Boolean(state.settings.alwaysPip)) {
   const request = embeddedRequest;
   const origin = state.view;
   const p = localPathFor(item, s, e);
   const label = nativeLabel(item, s, e);
   // Collect remaining episode paths in the season for auto-advance (⏭ in mpv)
   let playlist = [];
-  if (item.type === 'show') {
+  if (item.type === 'show' && state.settings.upNextSeconds !== 0) {
     const eps = item.seasons?.[s]?.episodes || [];
     playlist = eps.slice(e + 1).map(ep => ep.localPath).filter(Boolean);
   }
-  window.kinoir.playNative(p, label, playlist, Boolean(state.settings.alwaysPip)).then(r => {
+  window.kinoir.playNative(p, label, playlist, pip).then(r => {
     if (request !== embeddedRequest || state.view !== origin) return;
     if (r?.ok) {
+      if (state.view.name === 'player' && state.view.embedded) goBack();
       const name = { mpv: 'mpv', iina: 'IINA', vlc: 'VLC', system: 'your player' }[r.player] || 'your player';
       toast(`Playing in ${name}`);
     } else {                                   // fall back to the in-app HLS player
@@ -1032,6 +1120,7 @@ export function playEpisode(id, s = 0, e = 0, pip) {
     toast('Not in your folders — add the file or a Drive link');
     return false;
   }
+  clearUpNext();
   if (useNativePlayer(item, s, e)) { playLocalNative(item, s, e, pip); return true; }
   if (embedded?.pip) stopEmbedded(true);
   state.view = { name: 'player', id, s, e };   // playerHtml logs Continue Watching
@@ -1053,6 +1142,7 @@ export function playItem(id) {                 // resume where you left off, els
     toast('That movie file is unavailable — relink it to play.');
     return;
   }
+  clearUpNext();
   if (useNativePlayer(item, 0, 0)) { playLocalNative(item, 0, 0); return; }
   state.view = { name: 'player', id, s: 0, e: 0 };
   render();
@@ -1170,7 +1260,9 @@ function bindView() {
     const subPick = e.target.closest('[data-sub-pick]');
     if (subPick) { pickSubtitle(+subPick.dataset.subPick); return; }
     if (e.target.closest('[data-next-episode]')) { playNextEpisode(); return; }
-    if (e.target.closest('[data-up-next-cancel]')) { dismissUpNext(); return; }
+    if (e.target.closest('[data-up-next-cancel]')) { dismissPlayerOverlay(); return; }
+    const recovery = e.target.closest('[data-recovery-action]');
+    if (recovery) { recoverPlayback(recovery.dataset.recoveryAction); return; }
     const clearWatch = e.target.closest('[data-clear-watch]');
     if (clearWatch) {
       const item = state.library.find(i => i.id === clearWatch.dataset.clearWatch);

@@ -1,5 +1,5 @@
 /* ================= Modals (add / edit / settings / folder IO) ================= */
-import { state, store, saveLibrary, saveSettings, uid } from './state.js';
+import { state, store, saveLibrary, saveSettings, uid, UP_NEXT_DELAYS } from './state.js';
 import { $, $$, esc, toast } from './dom.js';
 import { coverFromFile } from './covers.js';
 import { formatShowDates } from './format.js';
@@ -554,6 +554,9 @@ export function openSettings() {
           <label class="check-row"><input type="checkbox" id="f-reduce-effects"
             ${state.settings.reduceEffects ? 'checked' : ''}> Reduce blur, animation, and automatic video previews
             <span class="hint" style="margin:0">Recommended for older Macs or very large libraries.</span></label></div>
+        <div class="field"><label for="f-up-next">Play the next episode</label>
+          <select id="f-up-next">${UP_NEXT_DELAYS.map(seconds =>
+            `<option value="${seconds}" ${state.settings.upNextSeconds === seconds ? 'selected' : ''}>${seconds ? 'After ' + seconds + ' seconds' : 'Only when I choose Play now'}</option>`).join('')}</select></div>
         <div class="field"><label>Local media — auto-classify your files</label>
           <div class="hero-actions">
             <button type="button" class="pill-btn accent" id="btn-scan">⟳ Scan media folders</button>
@@ -659,6 +662,7 @@ export function openSettings() {
       useBraveSearch: wantsBrave && braveKeyConfigured,
       groundToLibrary: true,
       alwaysPip: $('#f-always-pip').checked,
+      upNextSeconds: Number($('#f-up-next').value),
       reduceEffects: $('#f-reduce-effects').checked,
       groupByGenre: $('#f-group').checked };
     themeCommitted = true;

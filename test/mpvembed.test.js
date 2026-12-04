@@ -22,12 +22,12 @@ const { EventEmitter } = require('node:events');
 
 function player() {
   const starts = [], commands = [], events = [], blockers = new Set();
-  let stops = 0, teardown = Promise.resolve(), blockerId = 0, nativePip = false;
+  let stops = 0, teardown = Promise.resolve(), blockerId = 0, nativePip = false, visible = false, attached = true;
   const addon = {
     start(_libs, _handle, _inset, callback) { starts.push(callback); },
     command(args, id) { commands.push({ args: Array.from(args), id }); },
     stop() { stops++; nativePip = false; return teardown; },
-    setNext() {}, hide() {}, pip(on) { nativePip = on; }, setRight() {}
+    setNext() {}, hide() { visible = false; }, reveal() { visible = attached; return visible; }, pip(on) { nativePip = on; }, setRight() {}
   };
   const powerSaveBlocker = {
     start(type) { assert.equal(type, 'prevent-display-sleep'); const id = blockerId++; blockers.add(id); return id; },
@@ -56,6 +56,8 @@ function player() {
   });
   return { api, win, events, starts, commands, blockers,
     get stops() { return stops; },
+    get visible() { return visible; },
+    setAttached(value) { attached = value; },
     get nativePip() { return nativePip; },
     holdTeardown() { const pending = Promise.withResolvers(); teardown = pending.promise; return pending.resolve; },
     play(requestId = 1, options = {}) {
@@ -115,6 +117,7 @@ test('rapid replacements cancel a loading engine and wait for teardown; only lat
   assert.equal(await third, true);
   assert.equal(p.starts.length, 2);
   p.emit('file-loaded');
+  p.emit('playback-restart');
   assert.equal(p.events.at(-1).requestId, 3);
   await p.api.stop();
 });
@@ -219,5 +222,50 @@ test('subtitle search from PiP restores the full player before asking the render
   p.emit('message', 'subs');
   assert.equal(p.win.simple, true);
   assert.deepEqual(p.events.slice(-2).map(event => [event.type, event.value]), [['pip', false], ['subs', undefined]]);
+  await p.api.stop();
+});
+
+test('only real playback reveals the window, and a long cache wait uncovers recovery until data arrives', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { PLAYBACK_STALL_MS } = require('../js/watchpos.js');
+  const p = player();
+  await p.play();
+  p.emit('file-loaded');
+  assert.equal(p.visible, false);
+  assert.equal(p.events.length, 0);
+  p.emit('time-pos', 0);
+  assert.equal(p.events.length, 0);
+  p.setAttached(false);
+  p.emit('playback-restart');
+  assert.equal(p.events.length, 0);
+  p.setAttached(true);
+  p.emit('attached');
+  p.emit('playback-restart');
+  assert.equal(p.visible, true);
+  p.emit('pause', false);
+  p.emit('paused-for-cache', true);
+  t.mock.timers.tick(PLAYBACK_STALL_MS - 1);
+  assert.equal(p.visible, true);
+  t.mock.timers.tick(1);
+  assert.equal(p.visible, false);
+  assert.equal(p.blockers.size, 0);
+  p.setAttached(false);
+  p.emit('paused-for-cache', false);
+  assert.equal(p.visible, false);
+  p.setAttached(true);
+  p.emit('attached');
+  assert.equal(p.visible, true);
+  assert.equal(p.blockers.size, 1);
+  assert.deepEqual(p.events.map(e => e.type), ['loaded', 'stalled', 'resumed']);
+  p.emit('pause', true);
+  p.emit('paused-for-cache', true);
+  t.mock.timers.tick(PLAYBACK_STALL_MS);
+  assert.equal(p.visible, true);
+  p.emit('pause', false);
+  p.api.prepareReplacement();
+  p.emit('paused-for-cache', false);
+  t.mock.timers.tick(PLAYBACK_STALL_MS);
+  assert.equal(p.visible, false);
+  assert.deepEqual(p.events.map(e => e.type), ['loaded', 'stalled', 'resumed']);
   await p.api.stop();
 });

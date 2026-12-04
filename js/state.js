@@ -19,6 +19,9 @@ export const store = {
 
 /* All mutable state that crosses module boundaries lives on this object, so
    modules can reassign properties (imported bindings can't be reassigned). */
+export const UP_NEXT_DELAYS = [0, 5, 8, 15];
+const DEFAULT_UP_NEXT_DELAY = 8;
+
 export const state = {
   library: store.get('library', []),
   watchLog: store.get('watchLog', []),          // [{itemId, s, e, ts}]
@@ -32,6 +35,7 @@ export const state = {
       groupByGenre: true,
       groundToLibrary: true,
       alwaysPip: false,
+      upNextSeconds: DEFAULT_UP_NEXT_DELAY,
       reduceEffects: false,
       theme: 'graphite',
       mediaRoots: [],
@@ -48,6 +52,7 @@ if (!state.settings.model || String(state.settings.model).includes('MLC'))
   state.settings.model = 'llama3.2';
 state.settings.groundToLibrary = true;            // legacy flag; top scope controls outside suggestions
 state.settings.allowOutsideSuggestions = Boolean(state.settings.allowOutsideSuggestions);
+if (!UP_NEXT_DELAYS.includes(state.settings.upNextSeconds)) state.settings.upNextSeconds = DEFAULT_UP_NEXT_DELAY;
 state.settings.useBraveSearch = Boolean(state.settings.useBraveSearch &&
   (state.settings.braveKeyConfigured || state.settings.braveKey));
 state.settings.theme = ['aurora', 'ember', 'ocean', 'graphite', 'daylight', 'system']

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { nativeImage } = require('electron');
+const { nativeImage, screen } = require('electron');
 const { setTimeout: delay } = require('node:timers/promises');
 
 function buildWindowHelper(tmp) {
@@ -141,6 +141,10 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
   ui.control('Horizontal', 'click');
   close();
   await picture(true, 'RBGY');
+  openSettings(); rotation(0); close();
+  await picture(false, 'GRYB');
+  openSettings(); rotation(90); close();
+  await picture(true, 'RBGY');
   openSettings();
   ui.control('Vertical', 'click');
   close();
@@ -190,6 +194,57 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
   await eventFor(id, 'subs');
   await attached();
   assert.ok(win.isSimpleFullScreen());
+  openSettings(); section('Video');
+  rotation(90);
+  ui.control('Horizontal', 'click');
+  ui.control('Picture size', 'Fill');
+  await player.stop();
+  const reopened = id + 1;
+  await player.play(win, file, { requestId: reopened }, '', onEvent);
+  await eventFor(reopened, 'loaded');
+  player.command(['set', 'pause', 'yes']);
+  openSettings();
+  assert.equal(ui.control('Clockwise rotation'), '90°');
+  assert.equal(ui.control('Horizontal'), '1');
+  assert.equal(ui.control('Picture size'), 'Fill');
+  ui.control('Picture size', 'Fit');
+  close();
+  await picture(true, 'RBGY');
+  openSettings(); ui.control('Horizontal', 'click'); close();
+  await picture(true, 'BRYG');
+
+  const home = screen.getDisplayMatching(win.getBounds());
+  const other = screen.getAllDisplays().find(display => display.id !== home.id);
+  if (other) {
+    const expectProfile = (angle, size, vertical) => waitFor(() =>
+      ui.control('Clockwise rotation') === angle + '°' && ui.control('Picture size') === size &&
+      ui.control('Vertical') === String(vertical), 'display profile ' + [angle, size, vertical].join('/'));
+    player.command(['script-message', 'kinoir', 'fullscreen']);
+    await waitFor(() => !win.isSimpleFullScreen(), 'windowed playback for display move');
+    const original = win.getBounds(), area = other.workArea;
+    const width = Math.min(original.width, area.width), height = Math.min(original.height, area.height);
+    openSettings();
+    win.setBounds({ x: area.x + Math.floor((area.width - width) / 2), y: area.y + Math.floor((area.height - height) / 2), width, height });
+    await expectProfile(0, 'Fit', 0);
+    rotation(180); ui.control('Picture size', 'Fill'); ui.control('Vertical', 'click');
+    await expectProfile(180, 'Fill', 1);
+    win.setBounds(original);
+    await expectProfile(90, 'Fit', 0);
+    close();
+    await picture(true, 'BRYG');
+    player.setPip(true);
+    await attached(true);
+    ui.movePipToDisplay(other.id);
+    openSettings();
+    await expectProfile(180, 'Fill', 1);
+    ui.control('Picture size', 'Fit'); close();
+    await picture(false, 'GRYB');
+    player.setPip(false);
+    await attached();
+    openSettings(); await expectProfile(90, 'Fit', 0); close();
+    await picture(true, 'BRYG');
+    console.log('Two-display test passed: attached window, independently moved PiP, and return to the original screen.');
+  }
   await player.stop();
 }
 

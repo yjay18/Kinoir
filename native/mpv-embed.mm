@@ -6,6 +6,7 @@
    call on the main thread can deadlock with mpv's window setup, which needs it. */
 #import <Cocoa/Cocoa.h>
 #import "PlayerSettings.h"
+#import "DisplayProfile.h"
 #import <objc/runtime.h>
 #include <dlfcn.h>
 #include <node_api.h>
@@ -51,6 +52,9 @@ static void cmd(NSArray<NSString *> *args) {
 
 static NSMutableDictionary *g_props = nil;   // latest mpv values, available when controls are attached
 static NSString *g_episode = nil, *g_shaderDirectory = nil;
+static NSString *g_displayID = nil;
+static unsigned g_flipMask = 0;
+static void setPicture(NSString *key, NSNumber *value);
 static NSString *clockText(double t) {
   int s = (int)MAX(0, t);
   return s >= 3600 ? [NSString stringWithFormat:@"%d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60]
@@ -224,7 +228,7 @@ static NSString *clockText(double t) {
     CGFloat width = MIN(384, NSWidth(b) - 2 * margin);
     CGFloat bottom = NSMaxY(self.bar.frame) + 10;
     if (NSHeight(b) - bottom - margin < 220) bottom = margin;
-    CGFloat height = MIN(275, NSHeight(b) - bottom - margin);
+    CGFloat height = MIN(316, NSHeight(b) - bottom - margin);
     self.settings.frame = NSMakeRect(MAX(margin, NSMaxX(self.bar.frame) - width), bottom, MAX(1, width), MAX(1, height));
   }
 }
@@ -312,7 +316,7 @@ static NSString *clockText(double t) {
   if (self.settings) { [self closeSettings]; return; }
   self.videoResponder = self.window.firstResponder;
   __weak KinoirControls *me = self;
-  self.settings = [[KinoirPlayerSettings alloc] initWithProperties:g_props shaderDirectory:g_shaderDirectory
+  self.settings = [[KinoirPlayerSettings alloc] initWithProperties:g_props setPicture:^(NSString *key, NSNumber *value) { setPicture(key, value); }
     command:^(NSArray<NSString *> *args) { cmd(args); } dismiss:^{ [me closeSettings]; }];
   [self.window.contentView addSubview:self.settings positioned:NSWindowAbove relativeTo:nil];
   [self layout];
@@ -344,6 +348,48 @@ static NSString *clockText(double t) {
 static KinoirControls *g_ui = nil;
 static bool g_hasNext = false;
 
+// MAIN shaders run before mpv applies the file and display rotations.
+static void applyFlips() {
+  NSNumber *rotation = g_props[@"video-out-params/rotate"];
+  if (!rotation || !g_shaderDirectory.length) return;
+  NSDictionary *profile = g_props[@"display-profile"];
+  bool sideways = rotation.integerValue % 180 != 0;
+  unsigned mask = ([profile[@"horizontal"] boolValue] ? (sideways ? 2 : 1) : 0) |
+                  ([profile[@"vertical"] boolValue] ? (sideways ? 1 : 2) : 0);
+  for (unsigned bit : {1u, 2u}) {
+    if (!((mask ^ g_flipMask) & bit)) continue;
+    NSString *path = [g_shaderDirectory stringByAppendingPathComponent:bit == 1 ? @"flip-x.glsl" : @"flip-y.glsl"];
+    cmd(@[@"change-list", @"glsl-shaders", (mask & bit) ? @"append" : @"remove", path]);
+  }
+  g_flipMask = mask;
+}
+
+static void syncDisplayProfile() {
+  NSScreen *screen = (g_pip ? g_child.screen : g_parent.screen) ?: g_parent.screen;
+  if (!screen) return;
+  NSString *key = KinoirDisplayID(screen);
+  if (g_props[@"display-profile"] && (g_displayID == key || [g_displayID isEqual:key])) return;
+  g_displayID = key;
+  NSDictionary *profile = KinoirDisplayProfile(NSUserDefaults.standardUserDefaults, key);
+  g_props[@"display-name"] = screen.localizedName;
+  g_props[@"display-profile"] = profile;
+  for (NSString *property in @[@"video-rotate", @"panscan"])
+    cmd(@[@"set", property, [profile[property] stringValue] ?: @"0"]);
+  applyFlips();
+  [g_ui.settings refreshProperty:@"display-profile"];
+}
+
+static void setPicture(NSString *key, NSNumber *value) {
+  syncDisplayProfile();
+  NSMutableDictionary *profile = [g_props[@"display-profile"] mutableCopy] ?: [NSMutableDictionary dictionary];
+  profile[key] = value;
+  g_props[@"display-profile"] = profile;
+  KinoirSaveDisplayProfile(NSUserDefaults.standardUserDefaults, g_displayID, profile);
+  if ([key isEqual:@"video-rotate"] || [key isEqual:@"panscan"]) cmd(@[@"set", key, value.stringValue]);
+  else applyFlips();
+  [g_ui.settings refreshProperty:@"display-profile"];
+}
+
 static bool loadLib(const std::vector<std::string> &paths) {
   if (g_loaded) return true;
   for (const auto &p : paths) {
@@ -363,14 +409,21 @@ static bool loadLib(const std::vector<std::string> &paths) {
 
 static NSRect (*g_constrainFrame)(id, SEL, NSRect, NSScreen *) = NULL;
 static NSRect constrainEmbeddedFrame(id window, SEL selector, NSRect frame, NSScreen *screen) {
-  if (window == g_child && g_parent && !g_pip) return frame;
+  if (window == g_child && g_parent) {
+    if (!g_pip) return frame;
+    NSPoint center = NSMakePoint(NSMidX(frame), NSMidY(frame));
+    for (NSScreen *display in NSScreen.screens) {
+      if (!NSPointInRect(center, display.frame)) continue;
+      screen = display;   // constrain the drag on the destination display
+      break;
+    }
+  }
   return g_constrainFrame(window, selector, frame, screen);
 }
 
 static void allowEmbeddedFrame(NSWindow *window) {
   if (g_constrainFrame) return;
-  // mpv's Swift window clamps even explicit frame changes below the menu bar.
-  // Bypass that constraint only for our attached video; PiP keeps mpv's behavior.
+  // mpv's Swift window constrains even explicit window moves and fullscreen placement.
   SEL selector = @selector(constrainFrameRect:toScreen:);
   Method method = class_getInstanceMethod(window.class, selector);
   g_constrainFrame = (NSRect (*)(id, SEL, NSRect, NSScreen *))method_getImplementation(method);
@@ -424,6 +477,7 @@ static void applyPip() {
     [g_parent addChildWindow:g_child ordered:NSWindowAbove];
     [g_child makeKeyWindow];
   }
+  syncDisplayProfile();
   [g_ui layout];
   } @catch (NSException *e) { NSLog(@"kinoir-mpv pip: %@", e); }   // never let AppKit take the app down
 }
@@ -463,6 +517,8 @@ static void attach() {
     for (NSString *name in @[NSWindowDidMoveNotification, NSWindowDidResizeNotification])
       [childObservers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:name object:g_child queue:nil
         usingBlock:^(NSNotification *) { place(); }]];
+    [childObservers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidChangeScreenNotification
+      object:g_child queue:nil usingBlock:^(NSNotification *) { if (g_pip) syncDisplayProfile(); }]];
     g_childObserver = childObservers;
     if (previous != g_child) {
       if (previous.parentWindow) [previous.parentWindow removeChildWindow:previous];
@@ -499,10 +555,14 @@ static void attach() {
     for (NSString *name in @[NSWindowDidResizeNotification, NSWindowDidMoveNotification,
         NSWindowDidChangeScreenNotification, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification])
       [observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:name object:g_parent queue:nil
-        usingBlock:^(NSNotification *) { place(); }]];
+        usingBlock:^(NSNotification *note) {
+          place();
+          if (!g_pip && [note.name isEqual:NSWindowDidChangeScreenNotification]) syncDisplayProfile();
+        }]];
     g_resizeObserver = observers;
   }
   if (install) {
+    syncDisplayProfile();
     g_attachedPending = true;
     napi_call_threadsafe_function(g_tsfn, NULL, napi_tsfn_nonblocking);
   }
@@ -566,6 +626,8 @@ static napi_value stop(napi_env env) {
   g_props = nil;
   g_episode = nil;
   g_shaderDirectory = nil;
+  g_displayID = nil;
+  g_flipMask = 0;
   g_pip = false; g_right = 0; g_hidden = false; g_entryId = -1;
   if (g_parent) [g_parent makeKeyWindow];
   g_parent = nil;
@@ -605,23 +667,19 @@ static void emit(napi_env env, const char *type, napi_value value) {
 static void observeFile() {
   for (const char *name : {"time-pos", "duration"})
     M.observe_property(g_mpv, g_loadId, name, MPV_FORMAT_DOUBLE);
-  for (const char *name : {"pause", "eof-reached"})
+  for (const char *name : {"pause", "eof-reached", "paused-for-cache"})
     M.observe_property(g_mpv, g_loadId, name, MPV_FORMAT_FLAG);
   M.observe_property(g_mpv, g_loadId, "media-title", MPV_FORMAT_STRING);
   M.observe_property(g_mpv, g_loadId, "track-list", MPV_FORMAT_NODE);
   M.observe_property(g_mpv, g_loadId, "video-out-params/rotate", MPV_FORMAT_DOUBLE);
 }
 
-// Settings observe shader paths and the scalar fields of each track.
+// The track picker uses the scalar fields of each track.
 static NSArray *propertyEntries(mpv_node *node) {
   NSMutableArray *entries = [NSMutableArray array];
   if (node->format != MPV_FORMAT_NODE_ARRAY) return entries;
   for (int i = 0; i < node->u.list->num; ++i) {
     const mpv_node &entry = node->u.list->values[i];
-    if (entry.format == MPV_FORMAT_STRING) {
-      [entries addObject:[NSString stringWithUTF8String:entry.u.string]];
-      continue;
-    }
     if (entry.format != MPV_FORMAT_NODE_MAP) continue;
     NSMutableDictionary *fields = [NSMutableDictionary dictionary];
     for (int j = 0; j < entry.u.list->num; ++j) {
@@ -652,6 +710,8 @@ static void drain(napi_env env, napi_value, void *, void *) {
       observeFile();
       attachSoon(g_mpv, 50);
       emit(env, "file-loaded", NULL);
+    } else if (ev->event_id == MPV_EVENT_PLAYBACK_RESTART && g_ready) {
+      emit(env, "playback-restart", NULL);
     } else if (ev->event_id == MPV_EVENT_VIDEO_RECONFIG) {
       attachSoon(g_mpv, 50);
     } else if (ev->event_id == MPV_EVENT_PROPERTY_CHANGE) {
@@ -666,6 +726,7 @@ static void drain(napi_env env, napi_value, void *, void *) {
       }
       if (p->format == MPV_FORMAT_DOUBLE) {
         g_props[key] = @(*(double *)p->data);
+        if ([key isEqual:@"video-out-params/rotate"]) applyFlips();
         [g_ui property:p->name number:*(double *)p->data];
         [g_ui.settings refreshProperty:key];
         napi_create_double(env, *(double *)p->data, &v);
@@ -731,7 +792,7 @@ static napi_value Start(napi_env env, napi_callback_info info) {
   if (!loadLib(strings(env, a[0]))) return fail(env, "libmpv not found");
   if (g_callback) { napi_delete_reference(env, g_callback); g_callback = NULL; }
   napi_create_reference(env, a[3], 1, &g_callback);
-  if (g_mpv) { attach(); setHidden(false); return NULL; }
+  if (g_mpv) { setHidden(true); attach(); return NULL; }
 
   void *buf = NULL; size_t len = 0;
   if (napi_get_buffer_info(env, a[1], &buf, &len) != napi_ok || len < sizeof(void *))
@@ -754,12 +815,14 @@ static napi_value Start(napi_env env, napi_callback_info info) {
   g_title = [kTitlePrefix stringByAppendingString:NSUUID.UUID.UUIDString];
   mpv_handle *h = M.create();
   if (!h) return fail(env, "mpv_create failed");
-  NSRect r = targetRect(), screen = (g_parent.screen ?: NSScreen.mainScreen).frame;
-  NSString *geometry = [NSString stringWithFormat:@"%dx%d+%d+%d", (int)r.size.width, (int)r.size.height,
-    (int)(r.origin.x - screen.origin.x), (int)(NSMaxY(screen) - NSMaxY(r))];
-  NSString * __attribute__((objc_precise_lifetime)) rotation = @(KinoirSavedRotation()).stringValue;
+  g_props = [NSMutableDictionary dictionary];
+  syncDisplayProfile();
+  NSDictionary *profile = g_props[@"display-profile"];
+  NSString * __attribute__((objc_precise_lifetime)) rotation = [profile[@"video-rotate"] stringValue] ?: @"0";
+  // AppKit places both windows. A forced mpv geometry can snap PiP back on a scale or rotation change.
   const char *opts[][2] = {
-    {"video-rotate", rotation.UTF8String}, {"title", g_title.UTF8String}, {"geometry", geometry.UTF8String},
+    {"video-rotate", rotation.UTF8String}, {"panscan", [profile[@"panscan"] boolValue] ? "1" : "0"},
+    {"title", g_title.UTF8String},
     {"border", "no"}, {"keepaspect-window", "no"}, {"auto-window-resize", "no"}, {"window-dragging", "no"},
     {"idle", "yes"}, {"keep-open", "yes"}, {"force-window", "no"},
     {"osc", "no"}, {"input-default-bindings", "yes"}, {"input-vo-keyboard", "yes"},
@@ -775,14 +838,13 @@ static napi_value Start(napi_env env, napi_callback_info info) {
   if (const char *log = getenv("KINOIR_MPV_LOG")) M.set_option_string(h, "log-file", log);   // debugging aid
   if (M.initialize(h) < 0) { g_mpv = h; stop(env); return fail(env, "mpv_initialize failed"); }
   g_mpv = h;
-  g_props = [NSMutableDictionary dictionary];
+  g_hidden = true;
   g_loadId = 0;
   g_ready = false;
   M.observe_property(h, 0, "vo-configured", MPV_FORMAT_FLAG);
   M.observe_property(h, 0, "mute", MPV_FORMAT_FLAG);
   for (const char *name : {"volume", "video-rotate", "panscan", "speed", "sub-scale", "sub-delay"})
     M.observe_property(h, 0, name, MPV_FORMAT_DOUBLE);
-  M.observe_property(h, 0, "glsl-shaders", MPV_FORMAT_NODE);
   M.set_wakeup_callback(h, wakeup, NULL);
   return NULL;
 }
@@ -817,6 +879,13 @@ static napi_value Command(napi_env env, napi_callback_info info) {
 
 static napi_value Stop(napi_env env, napi_callback_info) { return stop(env); }
 static napi_value Hide(napi_env, napi_callback_info) { if (g_mpv) { g_right = 0; place(); setHidden(true); } return NULL; }
+static napi_value Reveal(napi_env env, napi_callback_info) {
+  bool attached = g_ready && g_child && g_ui.window == g_child && (g_pip || g_child.parentWindow == g_parent);
+  if (attached) setHidden(false);
+  napi_value result;
+  napi_get_boolean(env, attached, &result);
+  return result;
+}
 
 // pip(on): float the video as a mini-player, or put it back over the window.
 static napi_value Pip(napi_env env, napi_callback_info info) {
@@ -888,12 +957,13 @@ NAPI_MODULE_INIT() {
     {"command", NULL, Command, NULL, NULL, NULL, napi_default, NULL},
     {"stop", NULL, Stop, NULL, NULL, NULL, napi_default, NULL},
     {"hide", NULL, Hide, NULL, NULL, NULL, napi_default, NULL},
+    {"reveal", NULL, Reveal, NULL, NULL, NULL, napi_default, NULL},
     {"pip", NULL, Pip, NULL, NULL, NULL, napi_default, NULL},
     {"setRight", NULL, SetRight, NULL, NULL, NULL, napi_default, NULL},
     {"setNext", NULL, SetNext, NULL, NULL, NULL, napi_default, NULL},
     {"snapshot", NULL, Snapshot, NULL, NULL, NULL, napi_default, NULL},
     {"info", NULL, Info, NULL, NULL, NULL, napi_default, NULL}
   };
-  napi_define_properties(env, exports, 9, props);
+  napi_define_properties(env, exports, sizeof(props) / sizeof(props[0]), props);
   return exports;
 }

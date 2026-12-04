@@ -81,12 +81,25 @@ needs a matching module and an available libmpv installation or managed pack.
 Move the pointer to reveal the timeline and playback controls. Series playback
 shows the series title above the season, episode number and episode title.
 **Next** advances the playing series, including while browsing the library in PiP.
+At the end of an episode, **Settings → Play the next episode** controls the
+Up Next countdown. Choose 5, 8 (default), or 15 seconds, or choose **Only when
+I choose Play now**. Cancel returns to the episode details. In PiP, the prompt
+appears in the library and Play now keeps the next episode floating.
+
+If a local file takes 12 seconds to open or playback spends 12 seconds buffering,
+Kinoir offers **Retry**, **Open in another player**, and **Back** (Dismiss in PiP).
+You can leave the prompt open while the file loads. Playback resumes automatically
+when data arrives. Retry starts the same file at its last reported position.
 
 Open the gear to adjust playback. Escape closes settings first.
 
 - **Video** has clockwise rotation (0°, 90°, 180°, 270°), fit or fill,
-  independent horizontal and vertical flips, and playback speed. Rotation is
-  saved for future sessions. Choose 0° to use the file’s own orientation.
+  independent horizontal and vertical flips, and playback speed. Rotation,
+  picture size and flips are saved for the display named in the panel. Moving
+  the video or PiP window to another display restores that display’s settings.
+  On upgrade, the first display used inherits the previous rotation. Other
+  displays start at 0°, Fit, with both flips off. Choose 0° to use the file’s
+  own orientation.
 - **Audio** selects from the file’s audio tracks.
 - **Subtitles** selects a track or turns captions off, adjusts text size and
   delay, and opens online search. Positive delay shows subtitles later.
@@ -138,6 +151,7 @@ npm test
 npm run build:mpv-embed
 npm run test:mpv-embed # macOS GUI smoke test; requires ffmpeg on PATH (or FFMPEG_PATH)
 npm run test:mpv-embed -- --check-ui  # AppKit controls and rendered pixels, macOS 14.4+
+npm run test:player-flow # slow open, damaged file, Retry, manual and timed Up Next
 npm run dist           # unsigned local arm64 .app directory
 npm run dist:release   # arm64 + x64 DMG/ZIP release artifacts
 ```
@@ -146,7 +160,9 @@ The native smoke test opens a disposable Electron window and generates its own
 clips and temporary app data. It checks episode replacement, fullscreen, PiP,
 pause/resume, EOF and teardown without loading your library. The optional UI
 check uses a four-corner chart to verify rotations and flips, exercises the
-settings controls, and samples the player window after episode changes. Keep
+settings controls, and samples the player window after episode changes. With
+two displays connected, it also moves the video and PiP window between them
+and checks the restored picture settings. Keep
 the test window on the active Space for the compositor checks. To run against a
 local build, set `KINOIR_SMOKE_APP` to its .app path. Set `KINOIR_SMOKE_CAPTURES`
 to a directory to save test-window images.

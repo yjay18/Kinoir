@@ -1,6 +1,5 @@
 #import <AppKit/AppKit.h>
 
-NSInteger KinoirSavedRotation(void);
 NSColor *KinoirPlayerAccent(void);
 
 @interface KinoirPlayerPanel : NSView
@@ -8,7 +7,7 @@ NSColor *KinoirPlayerAccent(void);
 
 @interface KinoirPlayerSettings : KinoirPlayerPanel
 - (instancetype)initWithProperties:(NSDictionary *)properties
-                   shaderDirectory:(NSString *)directory
+                        setPicture:(void (^)(NSString *, NSNumber *))setPicture
                            command:(void (^)(NSArray<NSString *> *))command
                            dismiss:(void (^)(void))dismiss;
 @property(readonly) NSView *initialKeyView;

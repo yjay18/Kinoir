@@ -9,6 +9,6 @@ MPV_INC="${MPV_INCLUDE:-$(brew --prefix 2>/dev/null)/include}"
 [ -f "$MPV_INC/mpv/client.h" ] || { echo "mpv headers not found (brew install mpv)"; exit 1; }
 mkdir -p electron/native
 clang++ -std=c++17 -O2 -fobjc-arc -bundle -undefined dynamic_lookup \
-  -I"$NODE_INC" -I"$MPV_INC" -framework Cocoa -framework QuartzCore \
-  native/mpv-embed.mm native/PlayerSettings.mm -o electron/native/kinoir_mpv.node
+  -I"$NODE_INC" -I"$MPV_INC" -framework Cocoa -framework QuartzCore -framework CoreGraphics \
+  native/mpv-embed.mm native/PlayerSettings.mm native/DisplayProfile.mm -o electron/native/kinoir_mpv.node
 echo "Built electron/native/kinoir_mpv.node"

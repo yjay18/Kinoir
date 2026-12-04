@@ -205,6 +205,7 @@ ipcMain.handle('play-embedded', async (_e, { path: fp, title, start, pip, hasNex
   try {
     if (!Number.isSafeInteger(requestId) || requestId <= 0) throw new Error('invalid playback request');
     if (!mainWindow) throw new Error('no window');
+    mpvembed.prepareReplacement();
     if (!await isApprovedLibraryVideo(fp)) throw new Error('file is not part of the saved library');
     if (request !== embeddedRequest) return { ok: false, cancelled: true };
     const playing = await mpvembed.play(mainWindow, path.resolve(fp), { title: String(title || ''), start: Number(start) || 0, pip: Boolean(pip), hasNext: Boolean(hasNext), requestId, episode: String(episode || '') },

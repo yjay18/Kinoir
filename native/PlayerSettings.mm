@@ -1,13 +1,6 @@
 #import "PlayerSettings.h"
 #import <QuartzCore/QuartzCore.h>
 
-static NSString *const rotationPreference = @"KinoirVideoRotation";
-
-NSInteger KinoirSavedRotation(void) {
-  NSInteger degrees = [NSUserDefaults.standardUserDefaults integerForKey:rotationPreference];
-  return degrees == 90 || degrees == 180 || degrees == 270 ? degrees : 0;
-}
-
 NSColor *KinoirPlayerAccent(void) {
   return [NSColor colorWithSRGBRed:0.72 green:0.67 blue:1 alpha:1];
 }
@@ -36,10 +29,10 @@ NSColor *KinoirPlayerAccent(void) {
 
 @implementation KinoirPlayerSettings {
   NSDictionary *_properties;
-  NSString *_shaderDirectory;
+  void (^_setPicture)(NSString *, NSNumber *);
   void (^_command)(NSArray<NSString *> *);
   void (^_dismiss)(void);
-  NSTextField *_heading, *_delayValue;
+  NSTextField *_heading, *_delayValue, *_display;
   NSButton *_close;
   NSSegmentedControl *_tabs, *_rotation, *_fit;
   NSButton *_horizontal, *_vertical;
@@ -63,12 +56,12 @@ NSColor *KinoirPlayerAccent(void) {
   return s;
 }
 
-- (instancetype)initWithProperties:(NSDictionary *)properties shaderDirectory:(NSString *)directory
+- (instancetype)initWithProperties:(NSDictionary *)properties setPicture:(void (^)(NSString *, NSNumber *))setPicture
                            command:(void (^)(NSArray<NSString *> *))command
                            dismiss:(void (^)(void))dismiss {
   if ((self = [super initWithFrame:NSZeroRect])) {
     _properties = properties;
-    _shaderDirectory = [directory copy];
+    _setPicture = [setPicture copy];
     _command = [command copy];
     _dismiss = [dismiss copy];
     _heading = [NSTextField labelWithString:@"Player settings"];
@@ -132,9 +125,12 @@ NSColor *KinoirPlayerAccent(void) {
     NSStackView *flips = [NSStackView stackViewWithViews:@[_horizontal, _vertical]];
     flips.spacing = 12;
     [self addRow:@"Flip" value:flips];
+    _display = [NSTextField labelWithString:@""];
+    _display.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self addRow:@"Saved for" value:_display];
     _speed = [self choices:@[@0.5, @0.75, @1, @1.25, @1.5, @2] suffix:@"×" label:@"Playback speed"];
     [self addRow:@"Speed" value:_speed];
-    for (NSString *key in @[@"video-rotate", @"panscan", @"glsl-shaders", @"speed"]) [self refreshProperty:key];
+    for (NSString *key in @[@"video-rotate", @"panscan", @"display-profile", @"speed"]) [self refreshProperty:key];
   } else {
     _track = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     BOOL audio = _tabs.selectedSegment == 1;
@@ -197,11 +193,9 @@ NSColor *KinoirPlayerAccent(void) {
   _dismiss();
 }
 - (void)rotate:(NSSegmentedControl *)s {
-  NSNumber *angle = @(90 * s.selectedSegment);
-  _command(@[@"set", @"video-rotate", angle.stringValue]);
-  [NSUserDefaults.standardUserDefaults setInteger:angle.integerValue forKey:rotationPreference];
+  _setPicture(@"video-rotate", @(90 * s.selectedSegment));
 }
-- (void)changeFit:(NSSegmentedControl *)s { _command(@[@"set", @"panscan", s.selectedSegment ? @"1" : @"0"]); }
+- (void)changeFit:(NSSegmentedControl *)s { _setPicture(@"panscan", @(s.selectedSegment == 1)); }
 - (void)pickValue:(NSPopUpButton *)p {
   _command(@[@"set", p == _speed ? @"speed" : @"sub-scale", [p.selectedItem.representedObject stringValue]]);
 }
@@ -210,15 +204,8 @@ NSColor *KinoirPlayerAccent(void) {
   _command(@[@"set", _tabs.selectedSegment == 1 ? @"aid" : @"sid", p.selectedItem.representedObject]);
 }
 
-// MAIN shaders run before display rotation. Map the controls to the axes the viewer sees.
-- (NSString *)flipShader:(NSButton *)button {
-  BOOL sideways = ([_properties[@"video-out-params/rotate"] integerValue] % 180) == 90;
-  NSString *file = (button == _horizontal) != sideways ? @"flip-x.glsl" : @"flip-y.glsl";
-  return [_shaderDirectory stringByAppendingPathComponent:file];
-}
 - (void)flip:(NSButton *)button {
-  NSString *path = [self flipShader:button];
-  _command(@[@"change-list", @"glsl-shaders", button.state == NSControlStateValueOn ? @"append" : @"remove", path]);
+  _setPicture(button == _horizontal ? @"horizontal" : @"vertical", @(button.state == NSControlStateValueOn));
 }
 
 - (void)refreshTracks {
@@ -249,18 +236,18 @@ NSColor *KinoirPlayerAccent(void) {
   id v = _properties[name];
   NSInteger tab = _tabs.selectedSegment;
   if (tab == 0 && [name isEqual:@"video-rotate"]) {
-    NSInteger degrees = v ? [v integerValue] : KinoirSavedRotation();
+    NSInteger degrees = [v integerValue];
     _rotation.selectedSegment = degrees >= 0 && degrees < 360 && degrees % 90 == 0 ? degrees / 90 : -1;
     NSImage *check = [[NSImage imageWithSystemSymbolName:@"checkmark" accessibilityDescription:nil]
       imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:10 weight:NSFontWeightBold]];
     for (NSInteger i = 0; i < _rotation.segmentCount; i++)
       [_rotation setImage:i == _rotation.selectedSegment ? check : nil forSegment:i];
   } else if (tab == 0 && [name isEqual:@"panscan"]) _fit.selectedSegment = [v doubleValue] >= 1 ? 1 : 0;
-  else if (tab == 0 && ([name isEqual:@"glsl-shaders"] || [name isEqual:@"video-out-params/rotate"])) {
-    for (NSButton *button in @[_horizontal, _vertical]) {
-      button.enabled = _shaderDirectory.length > 0;
-      button.state = [_properties[@"glsl-shaders"] containsObject:[self flipShader:button]] ? NSControlStateValueOn : NSControlStateValueOff;
-    }
+  else if (tab == 0 && [name isEqual:@"display-profile"]) {
+    _display.stringValue = _properties[@"display-name"] ?: @"Current display";
+    _display.toolTip = _display.stringValue;
+    _horizontal.state = [v[@"horizontal"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+    _vertical.state = [v[@"vertical"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
   } else if ((tab == 0 && [name isEqual:@"speed"]) || (tab == 2 && [name isEqual:@"sub-scale"])) {
     NSPopUpButton *p = tab == 0 ? _speed : _scale;
     NSNumber *value = v ?: @1;
