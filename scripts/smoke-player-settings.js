@@ -11,8 +11,11 @@ function buildWindowHelper(tmp) {
   const headers = execFileSync('node', ['-p', "require('path').resolve(process.execPath, '../../include/node')"], { encoding: 'utf8' }).trim();
   const helper = path.join(tmp, 'player-ui-test.node');
   execFileSync('clang++', ['-std=c++17', '-fobjc-arc', '-bundle', '-undefined', 'dynamic_lookup', '-I' + headers,
-    '-framework', 'AppKit', '-framework', 'ScreenCaptureKit', path.join(__dirname, 'player-ui-test.mm'), '-o', helper]);
-  return require(helper);
+    '-framework', 'AppKit', '-framework', 'ScreenCaptureKit', '-framework', 'MediaPlayer',
+    path.join(__dirname, 'player-ui-test.mm'), '-o', helper]);
+  const ui = require(helper);
+  ui.nowPlaying = () => JSON.parse(ui.nowPlayingJSON());
+  return ui;
 }
 
 function rgb(image, x, y) {
@@ -126,6 +129,18 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
     } while (Date.now() < deadline);
     throw new Error('Expected rendered corners ' + pattern + ', got ' + actual);
   };
+  async function rotateMirrored(angle, shader, pattern) {
+    openSettings(); rotation(angle); close();
+    // Rotation changes the shader axis asynchronously. Wait for mpv's final list before sampling it.
+    const deadline = Date.now() + 5000;
+    let active;
+    do {
+      active = (await readProperty('glsl-shaders')).match(/flip-[xy]\.glsl/g);
+      if (active?.length === 1 && active[0] === shader) return picture(angle === 90, pattern);
+      await delay(80);
+    } while (Date.now() < deadline);
+    assert.deepEqual(active, [shader]);
+  }
 
   const series = { s: 1, e: 0, seasons: [
     { name: 'Season 1', episodes: ['First light', null] },
@@ -134,7 +149,17 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
   await player.play(win, file, { requestId: id, title: 'Alignment chart', episode: 'S2 · E1 — Four corners', hasNext: true, series }, '', onEvent);
   await eventFor(id, 'loaded');
   await attached();
+  const { value: duration } = await eventFor(id, 'duration');
+  await waitFor(() => {
+    const info = ui.nowPlaying();
+    return info.playing && info.rate === 1 && info.duration === duration;
+  }, 'Now Playing registration');
+  const nowPlaying = ui.nowPlaying();
+  assert.equal(nowPlaying.title, 'Alignment chart');
+  assert.equal(nowPlaying.episode, 'S2 · E1 — Four corners');
+  assert.equal(nowPlaying.next, true);
   player.command(['set', 'pause', 'yes']);
+  await waitFor(() => ui.nowPlaying().paused && ui.nowPlaying().rate === 0, 'Now Playing pauses with the player');
   await picture(true, 'BRYG');
   openSettings();
   assert.equal(ui.control('Clockwise rotation'), '90°');
@@ -151,6 +176,7 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
   ui.control('Episodes and chapters', ['Chapters', 'Alignment']);
   await waitFor(() => ui.control('Playback position') >= 7, 'seek to the second chapter');
   await property('chapter', '1');
+  await waitFor(() => Math.abs(ui.nowPlaying().position - 7) < 0.2, 'Now Playing position reflects a paused seek');
   player.command(['keypress', 'PGDWN']);
   await waitFor(() => ui.control('Playback position') >= 24, 'Page Down seeks to the third chapter');
   player.command(['keypress', 'PGDWN']); // stays at the last chapter
@@ -167,10 +193,8 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
   ui.control('Horizontal', 'click');
   close();
   await picture(true, 'RBGY');
-  openSettings(); rotation(0); close();
-  await picture(false, 'GRYB');
-  openSettings(); rotation(90); close();
-  await picture(true, 'RBGY');
+  await rotateMirrored(0, 'flip-x.glsl', 'GRYB');
+  await rotateMirrored(90, 'flip-y.glsl', 'RBGY');
   openSettings();
   ui.control('Vertical', 'click');
   close();

@@ -38,10 +38,11 @@ async function checkFlow() {
   const [, win] = await created;
   await once(win.webContents, 'did-finish-load');
   const evaluate = expression => win.webContents.executeJavaScript(expression);
-  const wait = async (expression, timeout = 10000) => {
+  const wait = async (condition, timeout = 10000) => {
+    const check = typeof condition === 'function' ? condition : () => evaluate(condition);
     const deadline = Date.now() + timeout;
-    do { if (await evaluate(expression)) return; await delay(80); } while (Date.now() < deadline);
-    throw new Error('Timed out waiting for ' + expression);
+    do { if (await check()) return; await delay(80); } while (Date.now() < deadline);
+    throw new Error('Timed out waiting for ' + condition);
   };
   const click = async selector => {
     const element = 'document.querySelector(' + JSON.stringify(selector) + ')';
@@ -98,24 +99,36 @@ async function checkFlow() {
     const player = require(path.join(root, 'electron/mpvembed'));
     await click(firstEpisode);
     await wait(loaded + ' === 5');
-    player.command(['set', 'pause', 'yes']);
+    ui.mediaCommand('pause');
+    await wait(() => ui.nowPlaying().paused);
     ui.control('Picture in picture', 'click');
     await wait("window.flowEvents.some(e => e.type === 'pip' && e.value)");
-    ui.control('Episodes and chapters', ['Season 1', 'S1 · E2 — Focus']);
+    ui.mediaCommand('play');
+    await wait(() => ui.nowPlaying().playing);
+    ui.mediaCommand('toggle');
+    await wait(() => ui.nowPlaying().paused);
+    ui.mediaCommand('next');
     await wait(loaded + ' === 6');
     player.command(['set', 'pause', 'yes']);
     assert.match(player.command(['__info']), /pip=1/);
+    assert.equal(ui.nowPlaying().episode, 'S1 · E2 — Focus');
+    assert.throws(() => ui.mediaCommand('next'), /unavailable/);
     ui.control('Episodes and chapters', ['Previous episode']);
     await wait(loaded + ' === 7');
     player.command(['set', 'pause', 'yes']);
     assert.match(player.command(['__info']), /pip=1/);
     assert.throws(() => ui.control('Episodes and chapters', ['Previous episode']), /disabled/);
     assert.throws(() => ui.control('Episodes and chapters', ['Chapters']), /Missing menu item/);
+    ui.control('Episodes and chapters', ['Season 1', 'S1 · E2 — Focus']);
+    await wait(loaded + ' === 8');
+    player.command(['set', 'pause', 'yes']);
+    assert.match(player.command(['__info']), /pip=1/);
     const selections = await evaluate("window.flowEvents.filter(e => e.type === 'episode').map(e => [e.s, e.e])");
-    assert.deepEqual(selections, [[0, 1], [0, 0]]);
+    assert.deepEqual(selections, [[0, 0], [0, 1]]);
     ui.control('Back to Kinoir', 'click');
     await wait("window.flowEvents.some(e => e.type === 'back')");
-    console.log('The native episode picker and Previous opened both files in the floating player.');
+    await wait(() => ui.nowPlaying().title === null);
+    console.log('Native episode selection, play/pause and Now Playing Next worked in PiP.');
   }
 }
 

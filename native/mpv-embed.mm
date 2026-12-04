@@ -5,6 +5,7 @@
    caller can fall back from. Only async mpv calls are made after init: a blocking
    call on the main thread can deadlock with mpv's window setup, which needs it. */
 #import <Cocoa/Cocoa.h>
+#import <MediaPlayer/MediaPlayer.h>
 #import "PlayerSettings.h"
 #import "PlayerNavigation.h"
 #import "DisplayProfile.h"
@@ -430,6 +431,69 @@ static NSString *clockText(double t) {
 static KinoirControls *g_ui = nil;
 static bool g_hasNext = false;
 
+static NSMutableArray<NSArray *> *g_mediaTargets = nil;
+static NSTimeInterval g_lastNowPlayingUpdate = 0;
+
+static void bindMediaCommand(MPRemoteCommand *command, NSArray<NSString *> *args) {
+  __weak NSArray *loadTargets = g_mediaTargets;
+  id target = [command addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *event) {
+    // macOS may deliver the command off the main thread, or during an episode switch.
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (loadTargets && loadTargets == g_mediaTargets) cmd(args);
+    });
+    return MPRemoteCommandHandlerStatusSuccess;
+  }];
+  [g_mediaTargets addObject:@[command, target]];
+  command.enabled = YES;
+}
+
+static void clearNowPlaying() {
+  if (!g_mediaTargets) return;
+  for (NSArray *binding in g_mediaTargets) {
+    MPRemoteCommand *command = binding[0];
+    command.enabled = NO;
+    [command removeTarget:binding[1]];
+  }
+  g_mediaTargets = nil;
+  MPNowPlayingInfoCenter *center = MPNowPlayingInfoCenter.defaultCenter;
+  center.playbackState = MPNowPlayingPlaybackStateStopped;
+  center.nowPlayingInfo = nil;
+}
+
+static void updateNowPlaying(bool timeOnly = false) {
+  if (!g_mediaTargets) return;
+  BOOL paused = [g_props[@"pause"] boolValue];
+  BOOL buffering = [g_props[@"paused-for-cache"] boolValue];
+  NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+  if (timeOnly && !paused && !buffering && now - g_lastNowPlayingUpdate < 1) return;
+  g_lastNowPlayingUpdate = now;
+  NSString *title = g_props[@"media-title"];
+  NSMutableDictionary *info = [@{
+    MPMediaItemPropertyTitle: title.length ? title : @"Kinoir",
+    MPNowPlayingInfoPropertyMediaType: @(MPNowPlayingInfoMediaTypeVideo),
+    MPNowPlayingInfoPropertyElapsedPlaybackTime: @(MAX(0, [g_props[@"time-pos"] doubleValue])),
+    MPNowPlayingInfoPropertyPlaybackRate: paused || buffering ? @0 : (g_props[@"speed"] ?: @1)
+  } mutableCopy];
+  if (g_episode.length) info[MPMediaItemPropertyArtist] = g_episode;
+  if ([g_props[@"duration"] doubleValue] > 0) info[MPMediaItemPropertyPlaybackDuration] = g_props[@"duration"];
+  MPNowPlayingInfoCenter *center = MPNowPlayingInfoCenter.defaultCenter;
+  center.nowPlayingInfo = info;
+  MPNowPlayingPlaybackState state = paused ? MPNowPlayingPlaybackStatePaused : MPNowPlayingPlaybackStatePlaying;
+  if (center.playbackState != state) center.playbackState = state;
+}
+
+static void startNowPlaying() {
+  if (g_mediaTargets) return;
+  g_mediaTargets = [NSMutableArray array];
+  MPRemoteCommandCenter *center = MPRemoteCommandCenter.sharedCommandCenter;
+  bindMediaCommand(center.playCommand, @[@"set", @"pause", @"no"]);
+  bindMediaCommand(center.pauseCommand, @[@"set", @"pause", @"yes"]);
+  bindMediaCommand(center.togglePlayPauseCommand, @[@"cycle", @"pause"]);
+  if (g_hasNext) bindMediaCommand(center.nextTrackCommand, @[@"script-message", @"kinoir", @"next", @(g_loadId).stringValue]);
+  else center.nextTrackCommand.enabled = NO;
+  updateNowPlaying();
+}
+
 // MAIN shaders run before mpv applies the file and display rotations.
 static void applyFlips() {
   NSNumber *rotation = g_props[@"video-out-params/rotate"];
@@ -662,7 +726,11 @@ static void attachSoon(mpv_handle *session, int triesLeft) {
 
 static void setHidden(bool hidden) {
   g_hidden = hidden;
-  if (hidden) { [g_ui closeSettings]; [NSCursor setHiddenUntilMouseMoves:NO]; }
+  if (hidden) {
+    clearNowPlaying();
+    [g_ui closeSettings];
+    [NSCursor setHiddenUntilMouseMoves:NO];
+  }
   if (!g_child) return;
   g_child.alphaValue = hidden ? 0 : 1;
   g_child.ignoresMouseEvents = hidden;
@@ -681,6 +749,7 @@ static napi_value stop(napi_env env) {
   napi_get_undefined(env, &undefined);
   g_attachedPending = false;
   g_ready = false;
+  clearNowPlaying();
   if (!g_mpv) {
     napi_resolve_deferred(env, deferred, undefined);
     return promise;
@@ -796,6 +865,7 @@ static void drain(napi_env env, napi_value, void *, void *) {
       attachSoon(g_mpv, 50);
       emit(env, "file-loaded", NULL);
     } else if (ev->event_id == MPV_EVENT_PLAYBACK_RESTART && g_ready) {
+      updateNowPlaying();
       emit(env, "playback-restart", NULL);
     } else if (ev->event_id == MPV_EVENT_VIDEO_RECONFIG) {
       attachSoon(g_mpv, 50);
@@ -812,6 +882,8 @@ static void drain(napi_env env, napi_value, void *, void *) {
       }
       if (p->format == MPV_FORMAT_DOUBLE) {
         g_props[key] = @(*(double *)p->data);
+        if ([key isEqual:@"time-pos"]) updateNowPlaying(true);
+        else if ([key isEqual:@"duration"] || [key isEqual:@"speed"]) updateNowPlaying();
         if ([key isEqual:@"video-out-params/rotate"]) applyFlips();
         [g_ui property:p->name number:*(double *)p->data];
         [g_ui.settings refreshProperty:key];
@@ -820,11 +892,14 @@ static void drain(napi_env env, napi_value, void *, void *) {
         bool on = *(int *)p->data;
         if (on && !strcmp(p->name, "vo-configured")) attachSoon(g_mpv, 50);
         g_props[key] = @(on);
+        if ([key isEqual:@"eof-reached"] && on) clearNowPlaying();
+        else if ([key isEqual:@"pause"] || [key isEqual:@"paused-for-cache"]) updateNowPlaying();
         [g_ui property:p->name number:on];
         napi_get_boolean(env, on, &v);
       } else {
         if (p->format == MPV_FORMAT_STRING) {
           g_props[key] = [NSString stringWithUTF8String:*(char **)p->data ?: ""] ?: @"";
+          if ([key isEqual:@"media-title"]) updateNowPlaying();
           [g_ui property:p->name text:*(char **)p->data];
           [g_ui.settings refreshProperty:key];
         }
@@ -834,6 +909,8 @@ static void drain(napi_env env, napi_value, void *, void *) {
     } else if (ev->event_id == MPV_EVENT_CLIENT_MESSAGE) {
       mpv_event_client_message *m = (mpv_event_client_message *)ev->data;
       if (m->num_args < 2 || strcmp(m->args[0], "kinoir")) continue;
+      if (m->num_args == 3 && !strcmp(m->args[1], "next") &&
+          (!g_mediaTargets || strtoull(m->args[2], NULL, 10) != g_loadId)) continue;
       if (!strcmp(m->args[1], "chapter-step")) {
         if (m->num_args == 4 && g_ready && strtoull(m->args[2], NULL, 10) == g_loadId) {
           NSInteger chapter = [g_props[@"chapter"] ?: @(-1) integerValue] + atoi(m->args[3]);
@@ -845,11 +922,16 @@ static void drain(napi_env env, napi_value, void *, void *) {
       napi_create_string_utf8(env, m->args[1], NAPI_AUTO_LENGTH, &v);
       emit(env, "message", v);
     } else if (ev->event_id == MPV_EVENT_COMMAND_REPLY) {
-      if (ev->reply_userdata == g_loadId && ev->error < 0) emit(env, "error", NULL);
+      if (ev->reply_userdata == g_loadId && ev->error < 0) {
+        clearNowPlaying();
+        emit(env, "error", NULL);
+      }
     } else if (ev->event_id == MPV_EVENT_END_FILE) {
       mpv_event_end_file *end = (mpv_event_end_file *)ev->data;
-      if (end->playlist_entry_id == g_entryId && end->reason == MPV_END_FILE_REASON_ERROR)
+      if (end->playlist_entry_id == g_entryId && end->reason == MPV_END_FILE_REASON_ERROR) {
+        clearNowPlaying();
         emit(env, "error", NULL);
+      }
     } else if (ev->event_id == MPV_EVENT_SHUTDOWN) {
       stop(env);
       emit(env, "shutdown", NULL);
@@ -921,6 +1003,7 @@ static napi_value Start(napi_env env, napi_callback_info info) {
     {"border", "no"}, {"keepaspect-window", "no"}, {"auto-window-resize", "no"}, {"window-dragging", "no"},
     {"idle", "yes"}, {"keep-open", "yes"}, {"force-window", "no"},
     {"osc", "no"}, {"input-default-bindings", "yes"}, {"input-vo-keyboard", "yes"},
+    {"input-media-keys", "no"},  // Kinoir routes media keys through the current library episode.
     {"sub-auto", "fuzzy"}, {"hwdec", "auto-safe"}
   };
   for (auto &o : opts) M.set_option_string(h, o[0], o[1]);
@@ -957,11 +1040,12 @@ static napi_value Command(napi_env env, napi_callback_info info) {
     double loadId = 0;
     if (argc < 2 || napi_get_value_double(env, a[1], &loadId) != napi_ok || loadId <= 0)
       return fail(env, "loadfile requires a load ID");
+    clearNowPlaying();
     if (g_loadId) M.unobserve_property(g_mpv, g_loadId);
     g_loadId = (uint64_t)loadId;
     g_entryId = -1;
     g_ready = false;
-    [g_props removeObjectsForKeys:@[@"time-pos", @"duration", @"pause", @"eof-reached", @"media-title", @"track-list", @"chapter-list", @"chapter", @"video-out-params/rotate"]];
+    [g_props removeObjectsForKeys:@[@"time-pos", @"duration", @"pause", @"paused-for-cache", @"eof-reached", @"media-title", @"track-list", @"chapter-list", @"chapter", @"video-out-params/rotate"]];
     [g_ui resetFile];
     g_right = 0;
     place();
@@ -978,7 +1062,10 @@ static napi_value Stop(napi_env env, napi_callback_info) { return stop(env); }
 static napi_value Hide(napi_env, napi_callback_info) { if (g_mpv) { g_right = 0; place(); setHidden(true); } return NULL; }
 static napi_value Reveal(napi_env env, napi_callback_info) {
   bool attached = g_ready && g_child && g_ui.window == g_child && (g_pip || g_child.parentWindow == g_parent);
-  if (attached) setHidden(false);
+  if (attached) {
+    setHidden(false);
+    startNowPlaying();
+  }
   napi_value result;
   napi_get_boolean(env, attached, &result);
   return result;

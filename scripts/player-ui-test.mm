@@ -1,6 +1,8 @@
 // Test-only AppKit access in the player process. Capture just its composited video window.
 #import <AppKit/AppKit.h>
+#import <MediaPlayer/MediaPlayer.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <objc/runtime.h>
 #include <node_api.h>
 
 static NSWindow *videoWindow() {
@@ -93,6 +95,47 @@ static NSString *stringArg(napi_env env, napi_value value) {
   size_t size;
   if (napi_get_value_string_utf8(env, value, str, sizeof(str), &size) != napi_ok) return nil;
   return [NSString stringWithUTF8String:str];
+}
+
+// Exercise the handlers we really register, without requiring Accessibility permissions.
+typedef MPRemoteCommandHandlerStatus (^MediaHandler)(MPRemoteCommandEvent *);
+static char mediaHandlerKey;
+static id (*addMediaTarget)(MPRemoteCommand *, SEL, MediaHandler);
+static id recordMediaTarget(MPRemoteCommand *command, SEL selector, MediaHandler handler) {
+  objc_setAssociatedObject(command, &mediaHandlerKey, handler, OBJC_ASSOCIATION_COPY_NONATOMIC);
+  return addMediaTarget(command, selector, handler);
+}
+
+static napi_value mediaCommand(napi_env env, napi_callback_info info) {
+  size_t count = 1; napi_value argument;
+  napi_get_cb_info(env, info, &count, &argument, NULL, NULL);
+  MPRemoteCommandCenter *center = MPRemoteCommandCenter.sharedCommandCenter;
+  NSDictionary *commands = @{@"play": center.playCommand, @"pause": center.pauseCommand,
+    @"toggle": center.togglePlayPauseCommand, @"next": center.nextTrackCommand};
+  MPRemoteCommand *command = commands[stringArg(env, argument)];
+  MediaHandler handler = objc_getAssociatedObject(command, &mediaHandlerKey);
+  if (!command.enabled || !handler || handler(nil) != MPRemoteCommandHandlerStatusSuccess)
+    napi_throw_error(env, NULL, "Media command unavailable");
+  return NULL;
+}
+
+static napi_value nowPlaying(napi_env env, napi_callback_info info) {
+  MPNowPlayingInfoCenter *center = MPNowPlayingInfoCenter.defaultCenter;
+  NSDictionary *metadata = center.nowPlayingInfo;
+  NSDictionary *snapshot = @{
+    @"title": metadata[MPMediaItemPropertyTitle] ?: NSNull.null,
+    @"episode": metadata[MPMediaItemPropertyArtist] ?: NSNull.null,
+    @"position": metadata[MPNowPlayingInfoPropertyElapsedPlaybackTime] ?: NSNull.null,
+    @"rate": metadata[MPNowPlayingInfoPropertyPlaybackRate] ?: NSNull.null,
+    @"duration": metadata[MPMediaItemPropertyPlaybackDuration] ?: NSNull.null,
+    @"playing": @(center.playbackState == MPNowPlayingPlaybackStatePlaying),
+    @"paused": @(center.playbackState == MPNowPlayingPlaybackStatePaused),
+    @"next": @(MPRemoteCommandCenter.sharedCommandCenter.nextTrackCommand.enabled)
+  };
+  NSData *json = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
+  napi_value result;
+  napi_create_string_utf8(env, (const char *)json.bytes, json.length, &result);
+  return result;
 }
 
 static napi_value hoverTimeline(napi_env env, napi_callback_info info) {
@@ -193,6 +236,8 @@ static napi_value setupPictureDefaults(napi_env env, napi_callback_info info) {
 }
 
 NAPI_MODULE_INIT() {
+  Method addTarget = class_getInstanceMethod(MPRemoteCommand.class, @selector(addTargetWithHandler:));
+  addMediaTarget = (decltype(addMediaTarget))method_setImplementation(addTarget, (IMP)recordMediaTarget);
   napi_value preference;
   napi_get_boolean(env, NSWindow.userTabbingPreference == NSWindowUserTabbingPreferenceAlways, &preference);
   napi_set_named_property(env, exports, "prefersTabsAlways", preference);
@@ -200,6 +245,8 @@ NAPI_MODULE_INIT() {
     {"capture", NULL, capture, NULL, NULL, NULL, napi_default, NULL},
     {"control", NULL, control, NULL, NULL, NULL, napi_default, NULL},
     {"hoverTimeline", NULL, hoverTimeline, NULL, NULL, NULL, napi_default, NULL},
+    {"mediaCommand", NULL, mediaCommand, NULL, NULL, NULL, napi_default, NULL},
+    {"nowPlayingJSON", NULL, nowPlaying, NULL, NULL, NULL, napi_default, NULL},
     {"movePipToDisplay", NULL, movePipToDisplay, NULL, NULL, NULL, napi_default, NULL},
     {"restorePictureDefaults", NULL, restorePictureDefaults, NULL, NULL, NULL, napi_default, NULL},
     {"setupPictureDefaults", NULL, setupPictureDefaults, NULL, NULL, NULL, napi_default, NULL}

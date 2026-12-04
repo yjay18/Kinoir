@@ -123,6 +123,7 @@ app.whenReady().then(async () => {
     player.command(['seek', '3.8', 'absolute']);
     await eventFor(8, 'eof');
     assert.equal(blockers.size, 0);
+    if (ui) assert.equal(ui.nowPlaying().title, null, 'EOF clears Now Playing');
     player.hide();
     await play(9, 0);                         // same engine after EOF/hide
     const teardown = player.stop();
@@ -150,6 +151,10 @@ app.whenReady().then(async () => {
     await player.stop();
     assert.equal(blockers.size, 0);
     assert.equal(win.isSimpleFullScreen(), false);
+    if (ui) {
+      assert.equal(ui.nowPlaying().title, null, 'stopping clears Now Playing');
+      assert.throws(() => ui.mediaCommand('toggle'), /unavailable/);
+    }
     if (ui) console.log('Composited window showed the correct video after each episode switch.');
     console.log('Native smoke passed: 8 successive loads, fullscreen frame alignment, EOF/hide, pause/resume, PiP, stop/reopen, rapid cancellation and PiP replacement.');
   } catch (error) {

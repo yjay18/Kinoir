@@ -117,6 +117,12 @@ toggles fullscreen, `P` toggles PiP, `N` advances to the next episode, and
 `Shift+S` opens subtitle search. Display sleep is prevented during playback
 and allowed again on pause, EOF or close.
 
+While Kinoir is the active media app, the Mac’s media keys, AirPods and
+**Control Center → Now Playing** can control play/pause and advance to the next
+available episode. This works in the embedded player and its floating PiP window.
+Now Playing shows the title, episode and playback position. Closing the player or
+reaching the end of playback clears the session.
+
 ## Library data
 
 New packaged installs store writable data in `~/Movies/Kinoir`:
@@ -160,7 +166,7 @@ npm run build:mpv-embed
 npm run test:mpv-embed # macOS GUI smoke test; requires ffmpeg on PATH (or FFMPEG_PATH)
 npm run test:mpv-embed -- --check-ui  # AppKit controls and rendered pixels, macOS 14.4+
 npm run test:player-flow # slow open, damaged file, Retry, manual and timed Up Next
-npm run test:player-flow -- --check-ui  # switch episodes using the native menu in PiP
+npm run test:player-flow -- --check-ui  # native episode picker and Now Playing commands in PiP
 npm run dist           # unsigned local arm64 .app directory
 npm run dist:release   # arm64 + x64 DMG/ZIP release artifacts
 ```
