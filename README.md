@@ -82,8 +82,10 @@ libmpv installation or managed pack; libmpv is not bundled by these commands.
 Playback uses simple fullscreen on the current display. `F` or double-click
 toggles fullscreen, `P` toggles PiP, `N` advances to the next episode, `Shift+S`
 opens subtitle search, and Escape returns to Kinoir. Display sleep is prevented
-during embedded playback and allowed again on pause, EOF or close. Rotation and
-projector orientation controls are not included in this stability pass.
+during embedded playback and allowed again on pause, EOF or close. Open the gear menu in the embedded player and choose **Video rotation** for
+0°, 90°, 180° or 270° clockwise. Kinoir remembers the angle across episodes and
+app restarts. Choose **0° (Original)** to restore the file’s own orientation.
+Subtitles and audio tracks are also available in the gear menu.
 
 ## Library data
 

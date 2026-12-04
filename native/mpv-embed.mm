@@ -48,6 +48,13 @@ static void cmd(NSArray<NSString *> *args) {
   M.command_async(g_mpv, 0, argv.data());               // mpv copies the arguments
 }
 
+static NSString *const kRotationPreference = @"KinoirVideoRotation";
+
+static NSInteger savedRotation() {
+  NSInteger degrees = [NSUserDefaults.standardUserDefaults integerForKey:kRotationPreference];
+  return degrees == 90 || degrees == 180 || degrees == 270 ? degrees : 0;
+}
+
 static NSString *clockText(double t) {
   int s = (int)MAX(0, t);
   return s >= 3600 ? [NSString stringWithFormat:@"%d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60]
@@ -135,7 +142,7 @@ static NSString *clockText(double t) {
   self.back10 = [self button:@"gobackward.10" size:17 action:@selector(skipBack:) tip:@"Back 10 seconds" in:self.bar];
   self.play = [self button:@"pause.fill" size:22 action:@selector(togglePlay:) tip:@"Play or pause" in:self.bar];
   self.fwd10 = [self button:@"goforward.10" size:17 action:@selector(skipForward:) tip:@"Forward 10 seconds" in:self.bar];
-  self.subs = [self button:@"captions.bubble" size:15 action:@selector(showTracks:) tip:@"Subtitles and audio" in:self.bar];
+  self.subs = [self button:@"gearshape" size:15 action:@selector(showSettings:) tip:@"Player settings: rotation, subtitles and audio" in:self.bar];
   self.pip = [self button:@"pip.enter" size:15 action:@selector(togglePip:) tip:@"Picture in picture" in:self.bar];
   self.next = [self button:@"forward.end.fill" size:15 action:@selector(playNext:) tip:@"Next episode" in:self.bar];
   self.elapsed = [self label:NSTextAlignmentLeft in:self.bar];
@@ -260,11 +267,25 @@ static NSString *clockText(double t) {
   [self setTime:s.doubleValue];
 }
 
-// Subtitle and audio tracks, IINA-style, plus the online search.
-- (void)showTracks:(NSButton *)sender {
+- (void)pickRotation:(NSMenuItem *)item {
+  cmd(@[@"set", @"video-rotate", @(item.tag).stringValue]);
+  [NSUserDefaults.standardUserDefaults setInteger:item.tag forKey:kRotationPreference];
+}
+
+- (void)showSettings:(NSButton *)sender {
   NSMenu *menu = [NSMenu new];
   menu.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
   menu.autoenablesItems = NO;
+  NSMenuItem *rotation = [menu addItemWithTitle:@"Video rotation" action:nil keyEquivalent:@""];
+  rotation.submenu = [[NSMenu alloc] initWithTitle:rotation.title];
+  for (NSInteger degrees = 0; degrees < 360; degrees += 90) {
+    NSString *label = degrees ? [NSString stringWithFormat:@"%ld° clockwise", (long)degrees] : @"0° (Original)";
+    NSMenuItem *angle = [rotation.submenu addItemWithTitle:label action:@selector(pickRotation:) keyEquivalent:@""];
+    angle.target = self;
+    angle.tag = degrees;
+    angle.state = degrees == savedRotation() ? NSControlStateValueOn : NSControlStateValueOff;
+  }
+  [menu addItem:NSMenuItem.separatorItem];
   BOOL anySub = NO;
   for (NSString *kind in @[@"sub", @"audio"]) {
     NSString *prop = [kind isEqualToString:@"sub"] ? @"sid" : @"aid";
@@ -712,8 +733,9 @@ static napi_value Start(napi_env env, napi_callback_info info) {
   NSRect r = targetRect(), screen = (g_parent.screen ?: NSScreen.mainScreen).frame;
   NSString *geometry = [NSString stringWithFormat:@"%dx%d+%d+%d", (int)r.size.width, (int)r.size.height,
     (int)(r.origin.x - screen.origin.x), (int)(NSMaxY(screen) - NSMaxY(r))];
+  NSString * __attribute__((objc_precise_lifetime)) rotation = @(savedRotation()).stringValue;
   const char *opts[][2] = {
-    {"title", g_title.UTF8String}, {"geometry", geometry.UTF8String},
+    {"video-rotate", rotation.UTF8String}, {"title", g_title.UTF8String}, {"geometry", geometry.UTF8String},
     {"border", "no"}, {"keepaspect-window", "no"}, {"auto-window-resize", "no"}, {"window-dragging", "no"},
     {"idle", "yes"}, {"keep-open", "yes"}, {"force-window", "no"},
     {"osc", "no"}, {"input-default-bindings", "yes"}, {"input-vo-keyboard", "yes"},

@@ -72,6 +72,8 @@ app.whenReady().then(async () => {
     const play = async (id, index) => {
       assert.equal(await player.play(win, clips[index], { requestId: id, title: 'Test ' + id }, '', onEvent), true);
       await eventFor(id, 'loaded');
+      player.command(['expand-properties', 'script-message', 'kinoir', 'rotation-${video-rotate}']);
+      await eventFor(id, 'rotation-90');
       const duration = await eventFor(id, 'duration');
       assert.ok(Math.abs(duration.value - (index ? 4 : 3)) < 0.1, 'duration belongs to incoming episode');
       await eventFor(id, 'time');
