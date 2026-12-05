@@ -339,9 +339,9 @@ function updateHeroSlot() {
   const slot = $('#hero-slot');
   const item = currentHeroItem();
   if (!slot || !item) return;
-  const hadFocus = slot.contains(document.activeElement);
+  const focusedIndex = $$('.focusable', slot).indexOf(document.activeElement);
   slot.innerHTML = heroHtml(item);
-  if (hadFocus) $('.focusable', slot)?.focus();
+  if (focusedIndex >= 0) $$('.focusable', slot)[focusedIndex]?.focus({ preventScroll: true });
 }
 
 function moveHero(delta) {

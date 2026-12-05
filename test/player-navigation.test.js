@@ -10,7 +10,7 @@ const { episodeCode } = require('../js/format.js');
 
 test.beforeEach(t => t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 100000 }));
 
-function navigation() {
+function navigation(hero) {
   const calls = [], stops = [], fallback = [], saved = [];
   let listener;
   const items = ['a', 'b', 'c'].map(id => ({ id, title: id, type: 'movie', localPath: '/' + id + '.mkv' }));
@@ -29,11 +29,15 @@ function navigation() {
       playNative(...args) { fallback.push(args); return Promise.resolve({ ok: true }); },
       setEmbeddedRight() {}, hideEmbedded() {}
     } },
-    document: { activeElement: null, body: { classList: { contains: () => false } } },
+    document: { activeElement: hero?.focused, body: { classList: { contains: () => false } } },
     matchMedia: () => ({ matches: true }),
-    $: selector => ({ '#view': main, '#view .player': main, '#view [data-un-count]': count }[selector] || null), $$: () => [],
+    $: (selector, root) => root === hero && hero ? hero.controls[0]
+      : ({ '#view': main, '#view .player': main, '#view [data-un-count]': count, '#hero-slot': hero }[selector] || null),
+    $$: (selector, root) => root === hero && hero ? hero.controls : [],
     hasMissingLocalMedia: () => false, hasMissingLocalFile: () => false, hasLocalDownload: () => false,
     esc: String, episodeCode, formatDate: String,
+    sampleItems: items => items, formatShowDates: () => '', coverSrc: () => '', coverHtml: () => '',
+    gradientFor: () => 'none', driveFileId: () => '',
     nextEpisode, PLAYBACK_STALL_MS,
     finishWatching(id, s, e) { return nextEpisode(items.find(i => i.id === id), s, e); },
     isEpisodeAvailable(item, s, e) { const ep = item.seasons?.[s]?.episodes?.[e]; return Boolean(ep?.localPath || ep?.link); },
@@ -46,10 +50,28 @@ function navigation() {
   };
   const api = vm.runInNewContext(source + `
     bindView = () => {}; detailHtml = () => ''; syncEpisodeAvailability = () => {};
-    ({ playLocalNative, stopEmbedded, recoverPlayback, dismissPlayerOverlay, playNextEpisode, render, state,
+    ({ playLocalNative, stopEmbedded, recoverPlayback, dismissPlayerOverlay, playNextEpisode, render, state, buildHeroPool, moveHero,
        current: () => embedded, prompt: () => upNext });`, context);
   return { ...api, items, calls, stops, fallback, saved, main, count, emit: event => listener(event) };
 }
+
+test('changing the featured title restores the same button focus without scrolling', () => {
+  const focused = [];
+  const buttons = () => ['previous', 'next', 'refresh'].map(name => ({
+    focus(options) { focused.push([name, options?.preventScroll]); }
+  }));
+  const hero = {
+    controls: buttons(),
+    contains(button) { return this.controls.includes(button); },
+    set innerHTML(markup) { this.markup = markup; this.controls = buttons(); }
+  };
+  hero.focused = hero.controls[1];
+  const n = navigation(hero);
+  n.buildHeroPool(n.items);
+  n.moveHero(1);
+  assert.match(hero.markup, /<h1>b<\/h1>/);
+  assert.deepEqual(focused, [['next', true]]);
+});
 
 test('pending playback survives a background render, and events can arrive before IPC resolves', async () => {
   const n = navigation();

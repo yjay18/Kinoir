@@ -17,6 +17,7 @@ release binaries are not stored in the Pages site.
 ## Highlights
 
 - Movies and episodic shows with poster art, metadata, search, and themes.
+- Featured titles rotate on Home while keeping your place in the library.
 - Embedded mpv playback when built, with external IINA and in-app HLS fallbacks.
 - Persistent hover previews that survive removal of the source media file.
 - Download and unavailable-file badges based on current filesystem checks.
