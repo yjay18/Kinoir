@@ -38,6 +38,7 @@ function player() {
     module, __dirname: path.join(__dirname, '../electron'), Buffer, Date, setTimeout, clearTimeout, process: { platform: 'darwin' },
     require(name) {
       if (name === './native/kinoir_mpv.node') return addon;
+      if (name === './subtitle-timing') return require('../electron/subtitle-timing');
       if (name === './drive') return { isDrivePath: () => false };
       if (name === 'fs') return { existsSync: () => true };
       if (name === 'electron') return { powerSaveBlocker };

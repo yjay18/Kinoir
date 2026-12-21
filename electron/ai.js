@@ -1,8 +1,9 @@
-/* Cloud model providers (Anthropic, OpenAI) behind one small interface. The
+/* Cloud model providers (Anthropic, OpenAI, Antigravity) behind one small interface. The
    server picks a provider per request; local Ollama keeps its own proxy in
    server.js. Keys never leave the main process: the renderer only sees text. */
 
 const { Anthropic } = require('@anthropic-ai/sdk');
+const { antigravity } = require('./antigravity');
 const { OpenAI } = require('openai');
 
 const DEFAULT_MODELS = { anthropic: 'claude-opus-5-5', openai: '' };
@@ -36,9 +37,22 @@ function anthropicParams(model, system, turns, effort) {
   };
 }
 
+// No file fields belong in a provider request, including paths accidentally pasted into chat.
+function cleanMessages(messages) {
+  return messages.map(({ role, content }) => ({
+    role, content: String(content || '')
+      .replace(/https?:\/\/(?:drive|docs)\.google\.com\/[^\s"'<>]+/gi, '[Drive link]')
+      .replace(/(?:file:\/\/)?\/(?:Users|Volumes|private|home|tmp)\/[^\n"<>]*/g, '[local file]')
+  }));
+}
+
 /* Stream text deltas from the chosen cloud provider. */
 async function* streamChat({ provider, model, key, messages, format, effort = 'medium', signal }) {
-  const { system, turns } = splitSystem(messages, format);
+  const { system, turns } = splitSystem(cleanMessages(messages), format);
+  if (provider === 'antigravity') {
+    yield* antigravity({ key, model, system, turns, signal });
+    return;
+  }
   if (provider === 'anthropic') {
     const stream = anthropicClient(key).beta.messages.stream(
       anthropicParams(model, system, turns, effort), { signal });
@@ -154,4 +168,4 @@ async function audienceScores({ provider, ...rest }) {
   throw new Error('Rotten Tomatoes scores need an Anthropic or OpenAI key');
 }
 
-module.exports = { DEFAULT_MODELS, streamChat, listModels, audienceScores, groundedScores, splitSystem };
+module.exports = { cleanMessages, DEFAULT_MODELS, streamChat, listModels, audienceScores, groundedScores, splitSystem };

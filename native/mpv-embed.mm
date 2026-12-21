@@ -53,7 +53,7 @@ static void cmd(NSArray<NSString *> *args) {
 }
 
 static NSMutableDictionary *g_props = nil;   // latest mpv values, available when controls are attached
-static NSString *g_episode = nil, *g_shaderDirectory = nil;
+static NSString *g_mediaFile = nil, *g_episode = nil, *g_shaderDirectory = nil;
 static NSDictionary *g_series = nil;
 static NSString *g_displayID = nil;
 static unsigned g_flipMask = 0;
@@ -72,6 +72,12 @@ static NSString *clockText(double t) {
 @property(strong) KinoirTimeline *seek;
 @property(strong) NSPopUpButton *navigation;
 @property(strong) NSTextField *elapsed, *remaining, *title, *episode, *previewLabel;
+@property(strong) NSTextField *timecode, *stateLabel, *chapterTitle, *sourceLabel;
+@property(strong) NSImageView *thumbnail;
+@property(strong) NSTask *frameTask;
+@property(strong) NSTimer *frameTimer;
+@property NSInteger thumbnailSecond, subtitlePosition;
+@property(strong) CAGradientLayer *shade;
 @property(strong) NSTimer *hideTimer;
 @property(strong) id monitor, resizeObserver;
 @property(weak) NSWindow *window;
@@ -134,7 +140,7 @@ static NSString *clockText(double t) {
   self.play = [self button:@"pause.fill" size:22 action:@selector(togglePlay:) tip:@"Play or pause" in:self.bar];
   self.play.wantsLayer = YES;
   self.play.layer.cornerRadius = 21;
-  self.play.layer.backgroundColor = KinoirPlayerAccent().CGColor;
+  self.play.layer.backgroundColor = [NSColor colorWithSRGBRed:0.98 green:0.96 blue:0.91 alpha:1].CGColor;
   self.play.contentTintColor = [NSColor colorWithWhite:0.11 alpha:1];
   self.fwd10 = [self button:@"goforward.10" size:17 action:@selector(skipForward:) tip:@"Forward 10 seconds" in:self.bar];
   self.gear = [self button:@"gearshape" size:18 action:@selector(showSettings:) tip:@"Player settings" in:self.bar];
@@ -154,6 +160,26 @@ static NSString *clockText(double t) {
   [root addSubview:self.preview];
   self.previewLabel = [self label:NSTextAlignmentCenter in:self.preview];
   self.previewLabel.accessibilityLabel = @"Seek preview";
+  self.thumbnail = [NSImageView new];
+  self.thumbnail.imageScaling = NSImageScaleProportionallyUpOrDown;
+  [self.preview addSubview:self.thumbnail];
+  self.thumbnailSecond = -1;
+  self.shade = [CAGradientLayer layer];
+  self.shade.colors = @[(id)[NSColor colorWithWhite:0 alpha:0.93].CGColor,
+                        (id)[NSColor colorWithWhite:0 alpha:0.63].CGColor, (id)NSColor.clearColor.CGColor];
+  self.shade.locations = @[@0, @0.52, @1];
+  [self.bar.layer insertSublayer:self.shade atIndex:0];
+  self.timecode = [self label:NSTextAlignmentLeft in:self.bar];
+  self.timecode.accessibilityLabel = @"Paused time";
+  self.timecode.textColor = [NSColor colorWithWhite:0.97 alpha:1];
+  self.stateLabel = [self label:NSTextAlignmentLeft in:self.bar];
+  self.stateLabel.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
+  self.stateLabel.textColor = KinoirPlayerAccent();
+  self.chapterTitle = [self label:NSTextAlignmentRight in:self.bar];
+  self.chapterTitle.font = [NSFont systemFontOfSize:23 weight:NSFontWeightLight];
+  self.sourceLabel = [self label:NSTextAlignmentRight in:self.bar];
+  self.sourceLabel.accessibilityLabel = @"Source format";
+  [self refreshLamp];
   self.close = [self button:@"chevron.left" size:14 action:@selector(goBack:) tip:@"Back to Kinoir" in:self.top];
   self.title = [self label:NSTextAlignmentLeft in:self.top];
   self.title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
@@ -177,7 +203,7 @@ static NSString *clockText(double t) {
   __weak KinoirControls *me = self;
   self.seek.hover = ^(NSEvent *event) {
     if (event) { [me show]; [me updatePreview:event.locationInWindow]; }
-    else if (!me.dragging) me.preview.hidden = YES;
+    else if (!me.dragging) [me hidePreview];
   };
   self.resizeObserver = [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidResizeNotification
     object:w queue:nil usingBlock:^(NSNotification *) { [me layout]; }];
@@ -203,14 +229,60 @@ static NSString *clockText(double t) {
   [self show];
 }
 
+- (void)refreshLamp {
+  BOOL buffering = [g_props[@"paused-for-cache"] boolValue];
+  BOOL expanded = !g_pip && NSWidth(self.window.contentView.bounds) >= 760 &&
+    NSHeight(self.window.contentView.bounds) >= 470 && !self.settings && (buffering || [g_props[@"pause"] boolValue]);
+  self.timecode.hidden = self.stateLabel.hidden = self.chapterTitle.hidden = self.sourceLabel.hidden = !expanded;
+  self.elapsed.hidden = expanded;
+  self.stateLabel.stringValue = buffering ? @"■   B U F F E R I N G" : @"■   P A U S E D";
+  NSInteger chapter = [g_props[@"chapter"] ?: @(-1) integerValue];
+  NSArray *chapters = self.seek.chapters;
+  self.chapterTitle.stringValue = chapter >= 0 && chapter < (NSInteger)chapters.count
+    ? KinoirChapterTitle(chapters[chapter], chapter) : @"";
+  NSInteger width = [g_props[@"video-params/w"] integerValue], height = [g_props[@"video-params/h"] integerValue];
+  NSString *gamma = g_props[@"video-params/gamma"];
+  NSString *hdr = [gamma isEqual:@"pq"] ? @"  ·  HDR PQ" : [gamma isEqual:@"hlg"] ? @"  ·  HDR HLG" : @"";
+  self.sourceLabel.stringValue = width && height
+    ? [NSString stringWithFormat:@"Original   ·   %ld × %ld%@", (long)width, (long)height, hdr] : @"";
+}
+
+// Keep captions clear of Lamp's gradient and the enlarged pause clock.
+- (void)placeSubtitles {
+  CGFloat height = NSHeight(self.window.contentView.bounds);
+  if (!height) return;
+  CGFloat clear = self.timecode.hidden ? NSMaxY(self.bar.frame) - 25 : NSMaxY(self.stateLabel.frame);
+  NSInteger position = self.bar.hidden ? 100 : MAX(55, 100 - ceil(100 * clear / height));
+  if (self.subtitlePosition == position) return;
+  self.subtitlePosition = position;
+  cmd(@[@"set", @"sub-pos", @(position).stringValue]);
+}
+
 - (void)layout {
   NSRect b = self.window.contentView.bounds;
   BOOL compact = g_pip || NSWidth(b) < 630;
   CGFloat margin = compact ? 8 : 24;
-  CGFloat w = MAX(1, MIN(760, NSWidth(b) - 2 * margin)), pad = compact ? 8 : 18;
+  CGFloat w = MAX(1, NSWidth(b) - (compact ? 2 * margin : 0)), pad = compact ? 8 : round(w * 0.045);
+  [self refreshLamp];
   CGFloat h = compact ? 78 : 104, button = compact ? 34 : 44;
   CGFloat y = compact ? 5 : 10, playSize = compact ? 34 : 44;
-  self.bar.frame = NSMakeRect(round((NSWidth(b) - w) / 2), compact ? 8 : 32, w, h);
+  if (!compact) {
+    h = self.timecode.hidden ? 145 : MIN(340, round(NSHeight(b) * 0.42));
+    y = 31;
+  }
+  self.bar.frame = NSMakeRect(round((NSWidth(b) - w) / 2), compact ? 8 : 0, w, h);
+  self.bar.layer.borderWidth = compact ? 1 : 0;
+  self.bar.layer.cornerRadius = compact ? 9 : 0;
+  self.bar.layer.backgroundColor = [NSColor colorWithWhite:0.04 alpha:compact ? 0.86 : 0].CGColor;
+  self.shade.hidden = compact;
+  self.shade.frame = self.bar.bounds;
+  CGFloat digits = MIN(w * 0.081, (h - 128) * 0.59);
+  self.timecode.font = [NSFont monospacedDigitSystemFontOfSize:MAX(20, digits) weight:NSFontWeightUltraLight];
+  self.timecode.frame = NSMakeRect(pad, 121, w * 0.52, MAX(30, digits * 1.24));
+  self.stateLabel.frame = NSMakeRect(pad + 3, NSMaxY(self.timecode.frame), 220, 18);
+  [self placeSubtitles];
+  self.chapterTitle.frame = NSMakeRect(w * 0.56, 154, w * 0.44 - pad, 32);
+  self.sourceLabel.frame = NSMakeRect(w * 0.56, 128, w * 0.44 - pad, 20);
   self.mute.hidden = w < 220;
   self.volume.hidden = compact;
   self.mute.frame = NSMakeRect(pad, y, button, playSize);
@@ -237,11 +309,23 @@ static NSString *clockText(double t) {
   self.back10.frame = NSMakeRect(NSMinX(self.play.frame) - side, y, side, playSize);
   self.fwd10.frame = NSMakeRect(NSMaxX(self.play.frame), y, side, playSize);
 
-  CGFloat timeW = compact ? 54 : 67, seekY = compact ? 44 : 66;
+  if (!compact && w >= 760) {
+    self.back10.frame = NSMakeRect(pad - 10, y, button, playSize);
+    self.play.frame = NSMakeRect(pad + 40, y, playSize, playSize);
+    self.fwd10.frame = NSMakeRect(pad + 90, y, button, playSize);
+    self.mute.frame = NSMakeRect(right - 150, y, button, playSize);
+    self.volume.frame = NSMakeRect(right - 108, y + 9, 86, 26);
+  }
+  CGFloat timeW = compact ? 54 : 67, seekY = compact ? 44 : 88;
   self.elapsed.frame = NSMakeRect(pad, seekY + 3, timeW, 19);
   self.remaining.frame = NSMakeRect(w - pad - timeW, seekY + 3, timeW, 19);
   self.seek.frame = NSMakeRect(pad + timeW, seekY, MAX(1, w - 2 * (pad + timeW)), 24);
 
+  if (!compact && w >= 760) {
+    self.seek.frame = NSMakeRect(pad - 6, seekY, w - 2 * pad + 12, 24);
+    self.elapsed.frame = NSMakeRect(pad + 150, y + 12, 78, 20);
+    self.remaining.frame = NSMakeRect(pad + 230, y + 12, 78, 20);
+  }
   self.episode.stringValue = g_episode ?: @"";
   self.episode.hidden = !self.episode.stringValue.length;
   self.navigation.hidden = ![g_series[@"seasons"] count] && !self.seek.chapters.count;
@@ -254,14 +338,14 @@ static NSString *clockText(double t) {
   self.title.frame = NSMakeRect(48, self.episode.hidden ? 11 : 27, MAX(1, topW - 60 - navW), 22);
   self.episode.frame = NSMakeRect(49, 9, MAX(1, topW - 61 - navW), 16);
   self.navigation.frame = NSMakeRect(topW - navW - 4, (topH - 34) / 2, navW, 34);
-  self.preview.hidden = YES;
+  [self hidePreview];
 
   if (self.settings) {
     CGFloat width = MIN(384, NSWidth(b) - 2 * margin);
     CGFloat bottom = NSMaxY(self.bar.frame) + 10;
     if (NSHeight(b) - bottom - margin < 220) bottom = margin;
     CGFloat height = MIN(316, NSHeight(b) - bottom - margin);
-    self.settings.frame = NSMakeRect(MAX(margin, NSMaxX(self.bar.frame) - width), bottom, MAX(1, width), MAX(1, height));
+    self.settings.frame = NSMakeRect(MAX(margin, NSWidth(b) - margin - width), bottom, MAX(1, width), MAX(1, height));
   }
 }
 
@@ -269,6 +353,7 @@ static NSString *clockText(double t) {
 - (void)show {
   self.visibility++;
   self.bar.hidden = self.top.hidden = NO;
+  [self placeSubtitles];
   self.bar.animator.alphaValue = 1;
   self.top.animator.alphaValue = 1;
   [self.hideTimer invalidate];
@@ -279,6 +364,7 @@ static NSString *clockText(double t) {
 - (void)hideIfIdle {
   if (!(NSEvent.pressedMouseButtons & 1)) self.dragging = NO;
   NSPoint p = self.window.mouseLocationOutsideOfEventStream;
+  if ([g_props[@"pause"] boolValue] || [g_props[@"paused-for-cache"] boolValue]) return;
   if (self.dragging || self.settings || NSPointInRect(p, self.bar.frame) || NSPointInRect(p, self.top.frame)) {
     [self show];
     return;
@@ -290,7 +376,10 @@ static NSString *clockText(double t) {
     self.bar.animator.alphaValue = 0;
     self.top.animator.alphaValue = 0;
   } completionHandler:^{
-    if (self.visibility == visibility) self.bar.hidden = self.top.hidden = YES;
+    if (self.visibility == visibility) {
+      self.bar.hidden = self.top.hidden = YES;
+      [self placeSubtitles];
+    }
   }];
   if (self.window.isKeyWindow && NSPointInRect(p, self.window.contentView.bounds))
     [NSCursor setHiddenUntilMouseMoves:YES];
@@ -301,6 +390,7 @@ static NSString *clockText(double t) {
   self.visibility++;
   [NSCursor setHiddenUntilMouseMoves:NO];
   [self.hideTimer invalidate];
+  [self hidePreview];
   if (self.monitor) [NSEvent removeMonitor:self.monitor];
   if (self.resizeObserver) [[NSNotificationCenter defaultCenter] removeObserver:self.resizeObserver];
   self.monitor = nil; self.resizeObserver = nil;
@@ -315,6 +405,7 @@ static NSString *clockText(double t) {
   self.duration = 0;
   self.seek.doubleValue = 0;
   self.seek.maxValue = 1;
+  self.seek.bufferSeconds = 0;
   [self chaptersChanged];
   self.title.stringValue = @"";
   [self setTime:0];
@@ -352,10 +443,62 @@ static NSString *clockText(double t) {
     cmd(@[@"script-message", @"kinoir", [NSString stringWithFormat:@"episode:%@:%@:%@", choice[0], choice[1], choice[2]]]);
 }
 
+- (void)hidePreview {
+  self.preview.hidden = YES;
+  [self.frameTimer invalidate];
+  if (self.frameTask.running) [self.frameTask terminate];
+  self.frameTask = nil;
+  self.thumbnail.image = nil;
+  self.thumbnailSecond = -1;
+}
+
+// A dwell issues one bounded decode. Never seek into a cloud file for a hover.
+- (void)requestFrame:(NSInteger)second {
+  if (self.thumbnailSecond == second || !g_mediaFile.isAbsolutePath || g_pip) return;
+  NSString *file = g_mediaFile.stringByResolvingSymlinksInPath;
+  if ([file containsString:@"/Library/CloudStorage/"] || [file containsString:@"/Mobile Documents/"]) return;
+  NSString *bin = NSProcessInfo.processInfo.environment[@"FFMPEG_PATH"];
+  if (!bin.length) return;
+  [self.frameTimer invalidate];
+  if (self.frameTask.running) [self.frameTask terminate];
+  self.frameTask = nil;
+  self.thumbnail.image = nil;
+  self.thumbnailSecond = second;
+  __weak KinoirControls *me = self;
+  self.frameTimer = [NSTimer scheduledTimerWithTimeInterval:0.18 repeats:NO block:^(NSTimer *) {
+    KinoirControls *ui = me;
+    if (!ui || ui.preview.hidden || ui.thumbnailSecond != second) return;
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:bin];
+    task.arguments = @[@"-nostdin", @"-loglevel", @"error", @"-ss", @(second).stringValue, @"-i", file,
+                       @"-frames:v", @"1", @"-vf", @"scale=320:-2", @"-an", @"-f", @"image2pipe", @"-vcodec", @"mjpeg", @"-"];
+    NSPipe *pipe = [NSPipe pipe];
+    task.standardOutput = pipe;
+    task.standardError = NSFileHandle.fileHandleWithNullDevice;
+    if (![task launchAndReturnError:nil]) return;
+    ui.frameTask = task;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      if (task.running) [task terminate];
+    });
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      NSData *data = pipe.fileHandleForReading.readDataToEndOfFile;
+      dispatch_async(dispatch_get_main_queue(), ^{
+        KinoirControls *current = me;
+        if (!current || current.frameTask != task || current.preview.hidden || !data.length) return;
+        current.thumbnail.image = [[NSImage alloc] initWithData:data];
+        NSRect rect = current.preview.frame;
+        rect.size.height = 129;
+        current.preview.frame = rect;
+        current.thumbnail.frame = NSMakeRect(5, 28, NSWidth(rect) - 10, 96);
+      });
+    });
+  }];
+}
+
 - (void)updatePreview:(NSPoint)location {
   NSPoint p = [self.seek convertPoint:location fromView:nil];
   if (self.duration <= 0 || self.settings || (!self.dragging && !NSPointInRect(p, self.seek.bounds))) {
-    self.preview.hidden = YES;
+    [self hidePreview];
     return;
   }
   double time = [self.seek timeAtX:p.x];
@@ -368,10 +511,11 @@ static NSString *clockText(double t) {
   }
   self.previewLabel.stringValue = title ? [NSString stringWithFormat:@"%@  ·  %@", clockText(time), title] : clockText(time);
   NSView *root = self.window.contentView;
-  CGFloat width = MIN(self.previewLabel.intrinsicContentSize.width + 24, MAX(1, NSWidth(self.bar.frame)));
+  [self requestFrame:(NSInteger)time];
+  CGFloat width = MIN(MAX(182, self.previewLabel.intrinsicContentSize.width + 24), MAX(1, NSWidth(self.bar.frame)));
   CGFloat x = [root convertPoint:location fromView:nil].x - width / 2;
   self.preview.frame = NSMakeRect(MAX(NSMinX(self.bar.frame), MIN(x, NSMaxX(self.bar.frame) - width)),
-                                  NSMaxY(self.bar.frame) + 4, width, 28);
+                                  NSMinY(self.bar.frame) + NSMaxY(self.seek.frame) + 4, width, self.thumbnail.image ? 129 : 28);
   self.previewLabel.frame = NSMakeRect(9, 5, width - 18, 18);
   self.preview.hidden = NO;
 }
@@ -407,7 +551,7 @@ static NSString *clockText(double t) {
 }
 
 - (void)setTime:(double)t {
-  self.elapsed.stringValue = clockText(t);
+  self.timecode.stringValue = self.elapsed.stringValue = clockText(t);
   self.remaining.stringValue = self.duration > 0 ? [@"-" stringByAppendingString:clockText(self.duration - t)] : @"";
 }
 
@@ -415,14 +559,21 @@ static NSString *clockText(double t) {
 - (void)property:(const char *)name number:(double)v {
   if (!strcmp(name, "time-pos")) { if (!self.dragging) { self.seek.doubleValue = v; [self setTime:v]; } }
   else if (!strcmp(name, "duration")) { self.duration = v; self.seek.maxValue = MAX(1, v); [self setTime:self.seek.doubleValue]; }
-  else if (!strcmp(name, "chapter")) self.navigationDirty = YES;
+  else if (!strcmp(name, "chapter")) { self.navigationDirty = YES; [self refreshLamp]; }
+  else if (!strcmp(name, "demuxer-cache-duration")) { self.seek.bufferSeconds = v; self.seek.needsDisplay = YES; }
+  else if (!strncmp(name, "video-params/", 13)) [self refreshLamp];
   else if (!strcmp(name, "volume")) self.volume.doubleValue = v;
-  else if (!strcmp(name, "pause")) self.play.image = [self symbol:v ? @"play.fill" : @"pause.fill" size:22];
+  else if (!strcmp(name, "pause") || !strcmp(name, "paused-for-cache")) {
+    self.play.image = [self symbol:[g_props[@"pause"] boolValue] ? @"play.fill" : @"pause.fill" size:22];
+    [self layout];
+    [self show];
+  }
   else if (!strcmp(name, "mute")) self.mute.image = [self symbol:v ? @"speaker.slash.fill" : @"speaker.wave.2.fill" size:16];
 }
 
 - (void)property:(const char *)name text:(const char *)text {
   NSString *value = [NSString stringWithUTF8String:text ?: ""] ?: @"";
+  if (!strcmp(name, "video-params/gamma")) [self refreshLamp];
   if (!strcmp(name, "media-title")) { self.title.stringValue = value; [self layout]; }
 }
 
@@ -775,6 +926,7 @@ static napi_value stop(napi_env env) {
   g_ui = nil;
   g_child = nil;
   g_props = nil;
+  g_mediaFile = nil;
   g_episode = nil;
   g_series = nil;
   g_shaderDirectory = nil;
@@ -817,10 +969,11 @@ static void emit(napi_env env, const char *type, napi_value value) {
 }
 
 static void observeFile() {
-  for (const char *name : {"time-pos", "duration", "chapter"})
+  for (const char *name : {"time-pos", "duration", "chapter", "video-params/w", "video-params/h", "demuxer-cache-duration", "sub-delay", "audio-delay", "sub-speed"})
     M.observe_property(g_mpv, g_loadId, name, MPV_FORMAT_DOUBLE);
   for (const char *name : {"pause", "eof-reached", "paused-for-cache"})
     M.observe_property(g_mpv, g_loadId, name, MPV_FORMAT_FLAG);
+  M.observe_property(g_mpv, g_loadId, "video-params/gamma", MPV_FORMAT_STRING);
   M.observe_property(g_mpv, g_loadId, "media-title", MPV_FORMAT_STRING);
   M.observe_property(g_mpv, g_loadId, "track-list", MPV_FORMAT_NODE);
   M.observe_property(g_mpv, g_loadId, "chapter-list", MPV_FORMAT_NODE);
@@ -877,6 +1030,16 @@ static void drain(napi_env env, napi_value, void *, void *) {
       if (p->format == MPV_FORMAT_NODE) {
         g_props[key] = propertyEntries((mpv_node *)p->data);
         if ([key isEqual:@"chapter-list"]) [g_ui chaptersChanged];
+        if ([key isEqual:@"track-list"]) {
+          NSMutableArray *selected = [NSMutableArray array];
+          for (NSDictionary *track in g_props[key]) {
+            if (![track[@"selected"] boolValue] || [track[@"type"] isEqual:@"video"]) continue;
+            [selected addObject:track];
+          }
+          NSData *data = [NSJSONSerialization dataWithJSONObject:selected options:0 error:nil];
+          if (data && napi_create_string_utf8(env, (const char *)data.bytes, data.length, &v) == napi_ok)
+            emit(env, "track-list", v);
+        }
         [g_ui.settings refreshProperty:key];
         continue;
       }
@@ -1004,6 +1167,7 @@ static napi_value Start(napi_env env, napi_callback_info info) {
     {"idle", "yes"}, {"keep-open", "yes"}, {"force-window", "no"},
     {"osc", "no"}, {"input-default-bindings", "yes"}, {"input-vo-keyboard", "yes"},
     {"input-media-keys", "no"},  // Kinoir routes media keys through the current library episode.
+    {"osd-align-x", "center"}, {"osd-margin-y", "90"}, {"osd-font-size", "22"},
     {"sub-auto", "fuzzy"}, {"hwdec", "auto-safe"}
   };
   for (auto &o : opts) M.set_option_string(h, o[0], o[1]);
@@ -1023,7 +1187,7 @@ static napi_value Start(napi_env env, napi_callback_info info) {
   M.observe_property(h, 0, "mute", MPV_FORMAT_FLAG);
   M.observe_property(h, 0, "audio-device-list", MPV_FORMAT_NODE);
   M.observe_property(h, 0, "audio-device", MPV_FORMAT_STRING);
-  for (const char *name : {"volume", "video-rotate", "panscan", "speed", "sub-scale", "sub-delay", "audio-delay"})
+  for (const char *name : {"volume", "video-rotate", "panscan", "speed", "sub-scale"})
     M.observe_property(h, 0, name, MPV_FORMAT_DOUBLE);
   M.set_wakeup_callback(h, wakeup, NULL);
   return NULL;
@@ -1034,6 +1198,11 @@ static napi_value Command(napi_env env, napi_callback_info info) {
   napi_get_cb_info(env, info, &argc, a, NULL, NULL);
   if (!g_mpv || argc < 1) return NULL;
   std::vector<std::string> args = strings(env, a[0]);
+  if (args.size() == 2 && args[0] == "kinoir-sync-state") {
+    g_props[@"sync-state"] = [NSString stringWithUTF8String:args[1].c_str()];
+    [g_ui.settings refreshProperty:@"sync-state"];
+    return NULL;
+  }
   bool loading = !args.empty() && args[0] == "loadfile";
   if (loading) {
     if (!g_ready && g_loadId) return fail(env, "previous file is still loading");
@@ -1045,7 +1214,8 @@ static napi_value Command(napi_env env, napi_callback_info info) {
     g_loadId = (uint64_t)loadId;
     g_entryId = -1;
     g_ready = false;
-    [g_props removeObjectsForKeys:@[@"time-pos", @"duration", @"pause", @"paused-for-cache", @"eof-reached", @"media-title", @"track-list", @"chapter-list", @"chapter", @"video-out-params/rotate"]];
+    [g_props removeObjectsForKeys:@[@"sync-state", @"time-pos", @"duration", @"pause", @"paused-for-cache", @"eof-reached", @"media-title", @"track-list", @"chapter-list", @"chapter", @"video-out-params/rotate", @"video-params/w", @"video-params/h", @"video-params/gamma", @"demuxer-cache-duration"]];
+    g_mediaFile = args.size() > 1 ? [NSString stringWithUTF8String:args[1].c_str()] : nil;
     [g_ui resetFile];
     g_right = 0;
     place();

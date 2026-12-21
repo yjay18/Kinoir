@@ -83,11 +83,11 @@ function storeSecret(name, value) {
 const readBraveKey = () => readSecret('brave');
 const storeBraveKey = value => storeSecret('brave', value);
 
-const AI_PROVIDERS = ['auto', 'anthropic', 'openai', 'ollama'];
+const AI_PROVIDERS = ['auto', 'antigravity', 'anthropic', 'openai', 'ollama'];
 
 // models.anthropic / models.openai are the chat models; *Quick are optional
 // faster models for background jobs, falling back to the chat model when empty.
-const MODEL_SLOTS = ['anthropic', 'openai', 'anthropicQuick', 'openaiQuick'];
+const MODEL_SLOTS = ['antigravity', 'anthropic', 'openai', 'anthropicQuick', 'openaiQuick'];
 
 function aiSettings() {
   const saved = mainPreferences.ai || {};
@@ -110,6 +110,7 @@ function needsLocalAi() {
 
 function resolveAi(task = 'chat') {
   const { provider, models } = aiSettings();
+  if (provider === 'antigravity') return { provider, key: readSecret(provider), model: models.antigravity };
   const order = provider === 'auto' ? ['anthropic', 'openai'] : [provider];
   for (const name of order) {
     if (name === 'ollama') break;
@@ -199,7 +200,7 @@ function stopEmbeddedPlayer(restore = true) {
   return mpvembed.stop(restore);
 }
 
-ipcMain.handle('play-embedded', async (_e, { path: fp, title, start, pip, hasNext, requestId, episode, series } = {}) => {
+ipcMain.handle('play-embedded', async (_e, { path: fp, title, start, pip, hasNext, requestId, episode, series, autoSync } = {}) => {
   const request = ++embeddedRequest;
   embeddedRequestId = requestId;
   try {
@@ -208,7 +209,7 @@ ipcMain.handle('play-embedded', async (_e, { path: fp, title, start, pip, hasNex
     mpvembed.prepareReplacement();
     if (!await isApprovedLibraryVideo(fp)) throw new Error('file is not part of the saved library');
     if (request !== embeddedRequest) return { ok: false, cancelled: true };
-    const playing = await mpvembed.play(mainWindow, path.resolve(fp), { title: String(title || ''), start: Number(start) || 0, pip: Boolean(pip), hasNext: Boolean(hasNext), requestId, episode: String(episode || ''), series },
+    const playing = await mpvembed.play(mainWindow, path.resolve(fp), { title: String(title || ''), start: Number(start) || 0, pip: Boolean(pip), hasNext: Boolean(hasNext), requestId, episode: String(episode || ''), series, autoSync: autoSync === true },
       PACKS_ROOT, event => mainWindow?.webContents.send('embedded-event', event));
     return { ok: playing, cancelled: !playing };
   }
@@ -229,11 +230,15 @@ ipcMain.handle('subs-search', async (_e, { path: fp, query, season, episode, lan
   }
   catch (err) { return { ok: false, error: String(err.message || err) }; }
 });
-ipcMain.handle('subs-load', async (_e, { path: fp, link, encoding, lang } = {}) => {
+ipcMain.handle('subs-load', async (_e, { path: fp, link, encoding, lang, requestId, autoSync } = {}) => {
+  const request = embeddedRequest;
   try {
+    const file = path.resolve(fp);
+    if (!mpvembed.isPlaying(file, requestId)) return { ok: false, cancelled: true };
     if (!await isApprovedLibraryVideo(fp)) throw new Error('file is not part of the saved library');
-    const saved = await onlinesubs.download({ file: path.resolve(fp), link: String(link || ''), encoding, lang });
-    mpvembed.addSubtitle(saved);
+    const saved = await onlinesubs.download({ file, link: String(link || ''), encoding, lang });
+    if (request !== embeddedRequest || !mpvembed.isPlaying(file, requestId)) return { ok: false, cancelled: true };
+    mpvembed.addSubtitle(saved, autoSync === true);
     return { ok: true };
   }
   catch (err) { return { ok: false, error: String(err.message || err) }; }
@@ -533,6 +538,16 @@ ipcMain.handle('pull-ollama-model', async (_event, model) => {
       : { ok: false, error: errorText.trim() || `Ollama exited with code ${code}` }));
   });
 });
+ipcMain.handle('open-epoch-reviews', async (_event, url) => {
+  if (typeof url !== 'string' || !/^https:\/\/www\.rottentomatoes\.com\/(?:search\?search=|(?:m|tv)\/)/.test(url)) return false;
+  const opened = await new Promise(resolve => {
+    const child = spawn('/usr/bin/open', ['-a', 'Epoch Browser', url], { stdio: 'ignore' });
+    child.on('error', () => resolve(false));
+    child.on('exit', code => resolve(code === 0));
+  });
+  if (!opened) await shell.openExternal(url);
+  return opened;
+});
 ipcMain.handle('open-component-page', async (_event, component) => {
   const pages = {
     ollama: 'https://ollama.com/download/mac',
@@ -590,7 +605,8 @@ ipcMain.handle('set-brave-key', (_event, value) => {
 ipcMain.handle('get-ai-settings', () => {
   const { provider, models } = aiSettings();
   return { provider, models, active: resolveAi().provider,
-    keys: { anthropic: Boolean(readSecret('anthropic')), openai: Boolean(readSecret('openai')) } };
+    antigravityInstalled: require('./antigravity').installed(),
+    keys: { antigravity: Boolean(readSecret('antigravity')), anthropic: Boolean(readSecret('anthropic')), openai: Boolean(readSecret('openai')) } };
 });
 ipcMain.handle('set-ai-settings', (_event, { provider, models } = {}) => {
   const current = aiSettings();
@@ -604,7 +620,7 @@ ipcMain.handle('set-ai-settings', (_event, { provider, models } = {}) => {
   return { ok: true, active };
 });
 ipcMain.handle('set-ai-key', (_event, { provider, key } = {}) => {
-  if (!['anthropic', 'openai'].includes(provider)) return { ok: false, error: 'unknown provider' };
+  if (!['anthropic', 'openai', 'antigravity'].includes(provider)) return { ok: false, error: 'unknown provider' };
   try { storeSecret(provider, key); return { ok: true, configured: Boolean(readSecret(provider)) }; }
   catch (error) { return { ok: false, error: String(error.message || error) }; }
 });

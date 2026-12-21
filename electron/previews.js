@@ -10,7 +10,7 @@ const media = require('./media');
 
 const SEGMENTS = 4;
 const SEG_SECONDS = 2.5;
-const WIDTH = 360;           // popup-sized; do not encode pixels we never display
+const WIDTH = 720;
 const PREVIEW_VERSION = 2;   // v2 keeps source audio when one is available
 
 const building = new Map();  // id -> in-flight promise (dedup concurrent builds)
@@ -137,9 +137,9 @@ async function buildPreview(dataRoot, id, file) {
       '-movflags', '+faststart', '-y', tmp];
     try {
       try {
-        await run(ffmpeg, argsFor(['-c:v', 'h264_videotoolbox', '-b:v', '400k']));
+        await run(ffmpeg, argsFor(['-c:v', 'h264_videotoolbox', '-b:v', '1000k']));
       } catch {   // no VideoToolbox (or it rejected the source) — software fallback
-        await run(ffmpeg, argsFor(['-c:v', 'libx264', '-crf', '30', '-preset', 'veryfast']));
+        await run(ffmpeg, argsFor(['-c:v', 'libx264', '-crf', '25', '-preset', 'veryfast']));
       }
       await fsp.rename(tmp, out);
     } finally {
@@ -153,4 +153,30 @@ async function buildPreview(dataRoot, id, file) {
   return job;
 }
 
-module.exports = { buildPreview, hasPreview, listAvailable, reusePreview, previewKey, previewPath };
+// Only decode the cached teaser. A still must never bring a cloud movie online.
+const stills = new Map();
+let stillQueue = Promise.resolve();
+async function previewStill(dataRoot, id) {
+  const clip = previewPath(dataRoot, id);
+  const target = clip + '.jpg';
+  const source = await fsp.stat(clip);
+  const cached = await fsp.stat(target).catch(() => null);
+  if (cached?.size && cached.mtimeMs >= source.mtimeMs) return target;
+  if (stills.has(target)) return stills.get(target);
+  const job = stillQueue.then(async () => {
+    const tmp = target + '.tmp.jpg';
+    try {
+      await run(process.env.FFMPEG_PATH || 'ffmpeg', ['-loglevel', 'error', '-i', clip,
+        '-frames:v', '1', '-q:v', '2', '-y', tmp]);
+      await fsp.rename(tmp, target);
+      return target;
+    } finally {
+      await fsp.rm(tmp, { force: true }).catch(() => {});
+    }
+  }).finally(() => stills.delete(target));
+  stills.set(target, job);
+  stillQueue = job.catch(() => {});
+  return job;
+}
+
+module.exports = { previewStill, buildPreview, hasPreview, listAvailable, reusePreview, previewKey, previewPath };

@@ -224,7 +224,7 @@ async function cloudConcierge(res, body, chosen) {
    provider's web search; null when nothing grounded was found. */
 async function handleScores(res, body, chosen) {
   const json = (status, obj) => send(res, status, JSON.stringify(obj), { 'Content-Type': 'application/json' });
-  if (!chosen || chosen.provider === 'ollama')
+  if (!['anthropic', 'openai'].includes(chosen?.provider))
     return json(501, { ok: false, error: 'Scores need an Anthropic or OpenAI key in Settings' });
   let item;
   try { item = JSON.parse(body || '{}'); } catch { return json(400, { ok: false, error: 'bad JSON' }); }
@@ -278,10 +278,10 @@ async function saveLibrary(rootDir, payload) {
 
 function streamFile(req, res, filePath, stat, contentType, extraHeaders = {}) {
   const baseHeaders = {
-    ...extraHeaders,
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'no-store',
-    'Content-Type': contentType
+    'Content-Type': contentType,
+    ...extraHeaders
   };
   const range = req.headers?.range;
   if (range && stat.size > 0) {
@@ -441,9 +441,9 @@ function serveSessionFile(sess, name, req, res) {
 
 /* Local-playback routes. Returns true if the request was a media route. */
 async function handleMedia(rootDir, req, res, pathname) {
-  let m = pathname.match(/^\/hls\/([^/]+)\/(\d+)\/(\d+)$/);
+  let m = pathname.match(/^\/hls\/([^/]+)\/(\d+)\/(\d+)(?:\/(0|720|1080)\/(\d{1,7})-([\w-]{1,48}))?$/);
   if (m && req.method === 'DELETE') {
-    media.killSession(`${m[1]}/${m[2]}/${m[3]}`);
+    media.killSession(pathname.slice(5));
     send(res, 200, JSON.stringify({ ok: true }), { 'Content-Type': 'application/json' });
     return true;
   }
@@ -453,22 +453,34 @@ async function handleMedia(rootDir, req, res, pathname) {
     const [, id, s, e] = m;
     const file = await resolveLocalPath(rootDir, id, +s, +e);
     if (!file) { send(res, 404, JSON.stringify({ ok: false, error: 'no local file' }), { 'Content-Type': 'application/json' }); return true; }
-    const info = await media.probe(file);
+    const original = await media.probe(file);
+    const info = { ...original, subs: [...(original.subs || [])] };
     if (info && info.ok && subtitles.sidecarFor(file))     // generated/downloaded sidecar subs
       (info.subs = info.subs || []).push({ index: -1, lang: 'External subtitles', codec: 'sidecar' });
     send(res, 200, JSON.stringify(info), { 'Content-Type': 'application/json' });
     return true;
   }
-  m = pathname.match(/^\/hls\/([^/]+)\/(\d+)\/(\d+)\/([\w.]+)$/);
+  m = pathname.match(/^\/hls\/([^/]+)\/(\d+)\/(\d+)(?:\/(0|720|1080)\/(\d{1,7})-([\w-]{1,48}))?\/(index\.m3u8|init\.mp4|seg_\d+\.m4s)$/);
   if (m) {
-    const [, id, s, e, name] = m;
-    const key = `${id}/${s}/${e}`;
+    const [, id, s, e, quality, start, , name] = m;
+    const key = pathname.slice(5, -(name.length + 1));
     let sess = media.sessions.get(key);
     if (!sess) {
+      if (name !== 'index.m3u8') { send(res, 404, 'Stream ended'); return true; }
       const file = await resolveLocalPath(rootDir, id, +s, +e);
       if (!file) { send(res, 404, 'no local file'); return true; }
-      sess = await media.ensureHls(key, file, await media.probe(file));
+      const info = await media.probe(file);
+      if (res.destroyed) return true;
+      if (!info.ok || (+quality && !info.qualities.includes(+quality)) || (+start && !(+start < info.duration))) {
+        send(res, 400, 'Unsupported stream'); return true;
+      }
+      if (media.sessions.size >= 6) { send(res, 503, 'All encoders busy'); return true; }
+      sess = await media.ensureHls(key, file, info, +quality || 0, +start || 0);
+    } else {
+      sess.created = Date.now();
+      await sess.ready;
     }
+    if (sess.error) { send(res, 502, 'Stream interrupted'); return true; }
     serveSessionFile(sess, name, req, res);
     return true;
   }
@@ -618,6 +630,14 @@ function handle(staticRoot, dataRoot, runtime, req, res) {
         { 'Content-Type': 'application/json' })
     ).catch(error => send(res, 500, JSON.stringify({ ok: false, entries: [],
       error: String(error.message || error) }), { 'Content-Type': 'application/json' }));
+    return;
+  }
+  const still = pathname.match(/^\/api\/preview\/still\/([\w-]+)$/);
+  if (req.method === 'GET' && still) {
+    previews.previewStill(dataRoot, still[1]).then(async file => {
+      const stat = await fs.promises.stat(file);
+      if (!res.destroyed) streamFile(req, res, file, stat, 'image/jpeg', { 'Cache-Control': 'private, max-age=3600' });
+    }).catch(() => send(res, 404, 'No cached preview'));
     return;
   }
   // Legacy preview URL. New previews live in the shareable library folder.

@@ -29,20 +29,21 @@ function tvmazeShowInfo(show) {
     status: show.status || '',
     genres: show.genres || [],
     summary: stripTags(show.summary),
-    image: show.image?.medium || ''
+    image: show.image?.original || show.image?.medium || ''
   };
 }
 
 /* full episode list for a TVMaze show id — keyless, grouped by season */
 export async function tvmazeEpisodes(showId) {
-  const r = await fetch(`https://api.tvmaze.com/shows/${showId}/episodes`);
+  const r = await fetch(`https://api.tvmaze.com/shows/${encodeURIComponent(showId)}/episodes?specials=1`);
   if (!r.ok) return [];
   const bySeason = {};
   for (const e of await r.json()) {
     (bySeason[e.season] ??= []).push({
       tvmazeId: e.id || '',
       season: e.season,
-      number: e.number || '',
+      image: e.image?.original || e.image?.medium || '',
+      number: e.number ?? '',
       title: e.name || `Episode ${e.number}`,
       airdate: e.airdate || '',
       runtime: e.runtime || null,

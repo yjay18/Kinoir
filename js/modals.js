@@ -17,8 +17,8 @@ let onModalClose = null;
 export function closeModal() {
   const cleanup = onModalClose;
   onModalClose = null;
+  $('#modal-root').replaceChildren();
   cleanup?.();
-  $('#modal-root').innerHTML = '';
   focusFirst();
 }
 export function modalOpen() { return !!$('#modal-root').firstElementChild; }
@@ -35,7 +35,7 @@ export function openWelcome() {
           core app, then enable only the optional tools you want.</p>
         <div class="welcome-steps">
           <div><span>1</span><b>Add your library</b><small>Scan a media folder, add a title, or import an existing library file.</small></div>
-          <div><span>2</span><b>Choose optional tools</b><small>Ollama, IINA, and Whisper are detected from installed copies and are never required to browse.</small></div>
+          <div><span>2</span><b>Connect your tools</b><small>Ollama, IINA, and Whisper are detected from installed copies and are never required to browse.</small></div>
           <div><span>3</span><b>Share deliberately</b><small>Kinoir Air starts off. Turn it on only when you want a paired device to connect.</small></div>
         </div>
         <p class="hint">Packaged builds keep library data in <b>Movies/Kinoir</b>. Libraries created before the rename continue working in place. Removing a
@@ -62,10 +62,11 @@ export function openWelcome() {
 function epEditorHtml(ep = {}, seasonNum = '', epNum = '') {
   return `<div class="ep-editor" data-tvmaze-id="${esc(ep.tvmazeId || '')}"
     data-season="${esc(ep.season ?? seasonNum)}" data-number="${esc(ep.number ?? epNum)}"
+    data-image="${esc(ep.image || '')}" data-runtime="${esc(ep.runtime || '')}"
     data-local-path="${esc(ep.localPath || '')}">
     <input placeholder="Episode title" class="f-ep-title" value="${esc(ep.title || '')}">
     <input type="date" class="f-ep-airdate" value="${esc(ep.airdate || '')}" title="Air date">
-    <textarea rows="2" placeholder="Episode bio / subtitle (optional)" class="f-ep-sub">${esc(ep.subtitle || '')}</textarea>
+    <textarea rows="2" placeholder="Episode bio / subtitle" class="f-ep-sub">${esc(ep.subtitle || '')}</textarea>
     <input placeholder="Drive link" class="f-ep-link" value="${esc(ep.link || '')}">
     <button type="button" class="icon-btn" data-remove-ep title="Remove episode">✕</button>
   </div>`;
@@ -125,6 +126,7 @@ function currentEpisodeLookups(form) {
     const fallbackSeason = seasonNumberFromEditor(se, si + 1);
     $$('.ep-editor', se).forEach((ee, ei) => {
       const ep = {
+        localPath: ee.dataset.localPath || '',
         tvmazeId: ee.dataset.tvmazeId || '',
         season: ee.dataset.season || fallbackSeason,
         number: ee.dataset.number || (ei + 1),
@@ -149,7 +151,11 @@ function mergeEpisodeLinks(seasons, lookups) {
       const match = (ep.tvmazeId && lookups.byId.get(String(ep.tvmazeId))) ||
         lookups.byNumber.get(episodeKey(ep, ep.season, ep.number)) ||
         lookups.byTitle.get(titleKey(ep.title));
-      if (match?.link) {
+      if (!match || (match.tvmazeId && ep.tvmazeId && String(match.tvmazeId) !== String(ep.tvmazeId))) continue;
+      for (const field of ['title', 'subtitle', 'airdate', 'localPath']) {
+        if (match[field]) ep[field] = match[field];
+      }
+      if (match.link) {
         ep.link = match.link;
         keptLinks++;
       }
@@ -158,8 +164,9 @@ function mergeEpisodeLinks(seasons, lookups) {
   return keptLinks;
 }
 
-export function openAddModal(editId = null) {
-  const item = editId ? state.library.find(i => i.id === editId) : null;
+export function openAddModal(editId = null, review = null) {
+  const item = editId ? state.library.find(i => i.id === editId) : review?.draft;
+  if (review) onModalClose = review.restore;
   const type = item?.type || 'movie';
   let currentTvmazeId = item?.tvmazeId || '';
   let currentWikiTitle = item?.wikiTitle || '';
@@ -168,7 +175,7 @@ export function openAddModal(editId = null) {
     <form class="modal glass" id="add-form">
       <div class="modal-head">
         <h2>${item ? 'Edit' : 'Add'} title</h2>
-        <div class="seg" role="radiogroup" aria-label="Type">
+        <div class="seg" role="radiogroup" aria-label="Type" ${review ? 'hidden' : ''}>
           <button type="button" data-type="movie" class="${type === 'movie' ? 'active' : ''}">Movie</button>
           <button type="button" data-type="show"  class="${type === 'show'  ? 'active' : ''}">TV Show</button>
         </div>
@@ -177,19 +184,27 @@ export function openAddModal(editId = null) {
         <div class="field-row">
           <div class="field"><label>Title</label>
             <input id="f-title" required value="${esc(item?.title || '')}" placeholder="e.g. Interstellar"></div>
-          <div class="field"><label>Genre (optional)</label>
+          <div class="field"><label>Genre</label>
             <input id="f-genre" value="${esc(item?.genre || '')}" placeholder="Sci-fi"></div>
         </div>
         <div class="field">
           <button type="button" class="pill-btn" id="btn-autofill">✦ Auto-fill / refresh details from the web</button>
         </div>
         <div class="field-row">
-          <div class="field"><label>Subtitle / description (optional)</label>
+          <div class="field"><label>Subtitle / description</label>
             <input id="f-subtitle" value="${esc(item?.subtitle || '')}" placeholder="A short tagline or synopsis"></div>
-          <div class="field"><label>Dates (optional)</label>
+          <div class="field"><label>Dates</label>
             <input id="f-dates" value="${esc(formatShowDates(item))}" placeholder="2020 - Running"></div>
         </div>
-        <div class="field"><label>Cover image (optional)</label>
+        <div class="field-row">
+          <div class="field"><label for="f-by" id="f-by-label">${type === 'show' ? 'Created by' : 'Directed by'}</label>
+            <input id="f-by" value="${esc((type === 'show' ? item?.creator : item?.director) || '')}"></div>
+          <div class="field"><label for="f-cast">Starring</label>
+            <input id="f-cast" value="${esc(Array.isArray(item?.cast) ? item.cast.join(', ') : item?.cast || '')}"></div>
+        </div>
+        <div class="field"><label for="f-backdrop">Wide artwork URL</label>
+          <input id="f-backdrop" type="url" placeholder="https://…" value="${esc(item?.backdrop || '')}"></div>
+        <div class="field"><label>Cover image</label>
           <input id="f-cover" value="${esc(item?.cover?.startsWith('data:') ? '' : (item?.cover || ''))}"
             placeholder="https://…/poster.jpg">
           <div class="hero-actions" style="margin-top:8px; align-items:center">
@@ -202,7 +217,7 @@ export function openAddModal(editId = null) {
             and included in exports. Leave blank for a generated cover.</div></div>
 
         <div id="movie-fields" ${type === 'show' ? 'hidden' : ''}>
-          <div class="field"><label>Wikipedia movie URL or page title (optional)</label>
+          <div class="field"><label>Wikipedia movie URL or page title</label>
             <input id="f-wiki" value="${esc(currentWikiTitle)}"
               placeholder="https://en.wikipedia.org/wiki/Interstellar_(film)">
             <div class="hint">Use this when movie search picks the wrong page. Open the movie's
@@ -223,7 +238,7 @@ export function openAddModal(editId = null) {
         </div>
 
         <div id="show-fields" ${type === 'movie' ? 'hidden' : ''}>
-          <div class="field"><label>TVMaze show URL or ID (optional)</label>
+          <div class="field"><label>TVMaze show URL or ID</label>
             <input id="f-tvmaze" value="${esc(currentTvmazeId)}"
               placeholder="https://www.tvmaze.com/shows/123/show-name or 123">
             <div class="hint">Use this when title search picks the wrong show. Find the show on
@@ -250,6 +265,7 @@ export function openAddModal(editId = null) {
     const t = e.target.closest('[data-type]');
     if (t) {
       curType = t.dataset.type;
+      $('#f-by-label').textContent = curType === 'show' ? 'Created by' : 'Directed by';
       $$('.seg button', form).forEach(b => b.classList.toggle('active', b === t));
       $('#movie-fields').hidden = curType === 'show';
       $('#show-fields').hidden = curType === 'movie';
@@ -340,6 +356,7 @@ export function openAddModal(editId = null) {
       if (curType === 'movie' && exactWikiTitle)
         info = await withTimeout(wikiSummary(exactWikiTitle));
       if (!info) info = await withTimeout(wikiLookup(curType === 'movie' ? `${q} (film)` : q));
+      if (!form.isConnected) return;
       if (!info || (!info.id && !info.summary && !info.image)) throw 0;
       if (info.id) {
         currentTvmazeId = String(info.id);
@@ -362,6 +379,7 @@ export function openAddModal(editId = null) {
       let epCount = 0;
       if (curType === 'show' && info.id) {           // fill every episode title too
         const seasons = await withTimeout(tvmazeEpisodes(info.id), 8000);
+        if (!form.isConnected) return;
         if (seasons.length) {
           const oldCount = $$('.ep-editor', form).length;
           const keptLinks = mergeEpisodeLinks(seasons, currentEpisodeLookups(form));
@@ -390,6 +408,9 @@ export function openAddModal(editId = null) {
       genre: $('#f-genre').value.trim(),
       subtitle: $('#f-subtitle').value.trim(),
       dates: $('#f-dates').value.trim(),
+      backdrop: $('#f-backdrop').value.trim(),
+      [curType === 'show' ? 'creator' : 'director']: $('#f-by').value.trim(),
+      cast: $('#f-cast').value.split(',').map(name => name.trim()).filter(Boolean),
       cover: pendingCover || coverUrl || keepUploaded || '',
       added: item?.added || Date.now()
     };
@@ -409,6 +430,8 @@ export function openAddModal(editId = null) {
             const eNum = ee.dataset.number !== '' ? Number(ee.dataset.number) : (ei + 1);
             return {
               tvmazeId: ee.dataset.tvmazeId || '',
+              ...(ee.dataset.image ? { image: ee.dataset.image } : {}),
+              ...(ee.dataset.runtime ? { runtime: +ee.dataset.runtime } : {}),
               season: Number.isFinite(sNum) ? sNum : fallbackSeason,
               number: Number.isFinite(eNum) ? eNum : (ei + 1),
               title: $('.f-ep-title', ee).value.trim(),
@@ -439,6 +462,11 @@ export function openAddModal(editId = null) {
           oldByTitle.get(ep.title);
         return old ? { ...old, ...ep } : ep;
       });
+    }
+    if (review) {
+      review.save(data);
+      closeModal();
+      return;
     }
     if (item) state.library = state.library.map(i => i.id === item.id ? data : i);
     else state.library.unshift(data);
@@ -476,20 +504,20 @@ export function openSettings() {
             </button>`).join('')}
           </div>
           <div class="hint">Choose a theme to preview it instantly. System follows your Mac's light or dark appearance.</div></div>
-        <div class="field"><label>Optional components</label>
+        <div class="field"><label>Playback, voice and local AI</label>
           <div id="component-list" class="component-list" aria-live="polite">
             <div class="component-loading">Checking installed components…</div>
           </div>
           <div class="component-actions">
             <button type="button" class="pill-btn small" id="btn-components-refresh">⟳ Check again</button>
           </div>
-          <div class="hint">Kinoir uses copies already installed on this Mac. Optional tools are
-            kept outside the core app so updates remain small.</div></div>
+          <div class="hint">Kinoir uses the tools installed on this Mac.</div></div>
         <div class="field"><label>AI provider</label>
           <select id="f-ai-provider">
             <option value="auto">Automatic: API first, local Ollama if no key</option>
             <option value="anthropic">Anthropic (Claude)</option>
             <option value="openai">OpenAI (GPT)</option>
+            <option value="antigravity">Google Antigravity SDK</option>
             <option value="ollama">Local only (Ollama)</option>
           </select>
           <div class="ai-provider-row">
@@ -516,9 +544,19 @@ export function openSettings() {
               <button type="button" class="pill-btn small" data-remove-ai-key="openai" hidden>Remove saved key</button>
             </div>
           </div>
+          <div class="ai-provider-row">
+            <b>Google Antigravity SDK</b>
+            <input id="f-antigravity-key" style="grid-column: 1 / -1" type="password" placeholder="Gemini API key" autocomplete="off">
+            <input id="f-antigravity-model" style="grid-column: 1 / -1" aria-label="Gemini model" placeholder="Use the SDK default model">
+            <div class="component-actions">
+              <span class="hint" id="antigravity-key-status"></span>
+              <button type="button" class="pill-btn small" data-remove-ai-key="antigravity" hidden>Remove saved key</button>
+            </div>
+            <span class="hint" style="grid-column: 1 / -1" id="sdk-availability"></span>
+          </div>
           <div class="hint" id="ai-active-status"></div>
           <div class="hint">The provider powers the Concierge, tags, fixing messy file names during a scan,
-            title summaries, and Rotten Tomatoes scores (scores need an API key, since they use web search).
+            title summaries, and Rotten Tomatoes scores (scores require OpenAI or Anthropic web search).
             Keys are encrypted in macOS storage and never reach Kinoir Air devices.
             API calls are billed to your account.</div></div>
         <div class="field"><label>Local model (Ollama)</label>
@@ -551,6 +589,9 @@ export function openSettings() {
             ${state.settings.groupByGenre ? 'checked' : ''}> Group home rows by genre automatically</label>
           <label class="check-row"><input type="checkbox" id="f-always-pip"
             ${state.settings.alwaysPip ? 'checked' : ''}> Always play local videos in Picture-in-Picture mode</label>
+          <label class="check-row"><input type="checkbox" id="f-auto-sync"
+            ${state.settings.autoSync ? 'checked' : ''}> Auto-sync local subtitles to speech when a track opens
+            <span class="hint" style="margin:0">Runs on this Mac. Undo in Player settings → Subtitles.</span></label>
           <label class="check-row"><input type="checkbox" id="f-reduce-effects"
             ${state.settings.reduceEffects ? 'checked' : ''}> Reduce blur, animation, and automatic video previews
             <span class="hint" style="margin:0">Recommended for older Macs or very large libraries.</span></label></div>
@@ -642,15 +683,19 @@ export function openSettings() {
       braveKeyConfigured = Boolean(stored.configured);
     }
     if (window.kinoir?.setAiSettings) {
-      for (const provider of ['anthropic', 'openai']) {
+      for (const provider of ['anthropic', 'openai', 'antigravity']) {
         const key = $(`#f-${provider}-key`).value.trim();
         if (!key) continue;
         const stored = await window.kinoir.setAiKey(provider, key);
         if (!stored?.ok) { toast(stored?.error || `Could not save the ${provider} key`); return; }
       }
+      if ($('#f-ai-provider').value === 'antigravity') {
+        const ai = await window.kinoir.getAiSettings();
+        if (!sdkInstalled || !ai.keys.antigravity) { toast('Antigravity needs the Python pack and a Gemini key.'); return; }
+      }
       await window.kinoir.setAiSettings({
         provider: $('#f-ai-provider').value,
-        models: Object.fromEntries(['anthropic', 'openai', 'anthropicQuick', 'openaiQuick']
+        models: Object.fromEntries(['antigravity', 'anthropic', 'openai', 'anthropicQuick', 'openaiQuick']
           .map(slot => [slot, $(`#f-${slot}-model`).value]))
       });
     }
@@ -662,6 +707,7 @@ export function openSettings() {
       useBraveSearch: wantsBrave && braveKeyConfigured,
       groundToLibrary: true,
       alwaysPip: $('#f-always-pip').checked,
+      autoSync: $('#f-auto-sync').checked,
       upNextSeconds: Number($('#f-up-next').value),
       reduceEffects: $('#f-reduce-effects').checked,
       groupByGenre: $('#f-group').checked };
@@ -770,24 +816,32 @@ export function openSettings() {
     $(`#f-${provider}-model`).innerHTML = options(models[provider], false);
     $(`#f-${provider}Quick-model`).innerHTML = options(models[`${provider}Quick`], true);
   };
-  const refreshAi = async () => {
+  let sdkInstalled = false;
+  const refreshAi = async (initial = false) => {
     if (!window.kinoir?.getAiSettings) {
       $('#ai-active-status').textContent = 'API providers need the desktop app; this window uses local Ollama.';
       $$('.ai-provider-row, #f-ai-provider').forEach(el => { el.hidden = true; });
       return;
     }
     const ai = await window.kinoir.getAiSettings();
-    $('#f-ai-provider').value = ai.provider;
-    for (const provider of ['anthropic', 'openai']) {
+    if (!$('#f-ai-provider')) return;
+    if (initial) $('#f-ai-provider').value = ai.provider;
+    sdkInstalled = ai.antigravityInstalled;
+    $('#sdk-availability').textContent = sdkInstalled
+      ? 'Python pack found. One model call per request with external tools disabled.'
+      : 'Install the Python pack using the README before selecting Antigravity.';
+    for (const provider of ['anthropic', 'openai', 'antigravity']) {
       $(`#${provider}-key-status`).textContent = ai.keys[provider] ? 'Encrypted key saved' : 'No key saved';
       $(`[data-remove-ai-key="${provider}"]`).hidden = !ai.keys[provider];
-      await fillModels(provider, ai.models, ai.keys[provider]);
+      if (provider === 'antigravity') {
+        if (initial) $('#f-antigravity-model').value = ai.models.antigravity || '';
+      } else await fillModels(provider, ai.models, ai.keys[provider]);
     }
-    const names = { anthropic: 'Anthropic', openai: 'OpenAI', ollama: 'local Ollama' };
+    const names = { antigravity: 'Google Antigravity', anthropic: 'Anthropic', openai: 'OpenAI', ollama: 'local Ollama' };
     $('#ai-active-status').textContent = `Currently using ${names[ai.active]}.`;
   };
   // save a pasted key right away so its model list can load before Save
-  for (const provider of ['anthropic', 'openai']) {
+  for (const provider of ['anthropic', 'openai', 'antigravity']) {
     $(`#f-${provider}-key`).addEventListener('change', async e => {
       const key = e.target.value.trim();
       if (!key || !window.kinoir?.setAiKey) return;
@@ -803,7 +857,7 @@ export function openSettings() {
     await refreshAi();
     toast('Saved key removed');
   }));
-  void refreshAi();
+  void refreshAi(true);
 
   $('#btn-folder-reload').addEventListener('click', async () => {
     if (await loadFromFolder(false)) closeModal();

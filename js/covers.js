@@ -1,7 +1,7 @@
 /* ================= Covers & visual helpers ================= */
 import { esc } from './dom.js';
 import { hasLocalDownload, hasMissingLocalMedia } from './local-media.js';
-import { driveFileId } from './drive.js';
+import { hasDriveSource } from './drive.js';
 
 /* --- Covers (data-URLs stored right in the library JSON) --- */
 export function fileToDataUrl(file) {
@@ -36,10 +36,6 @@ export async function coverFromFile(file) {
 /* --- Visual helpers --- */
 export const coverSrc = item => item.cover || '';
 
-function hasDriveSource(item) {
-  return Boolean(driveFileId(item.link) || (item.seasons || []).some(season =>
-    (season.episodes || []).some(episode => driveFileId(episode.link))));
-}
 
 const PALETTES = [
   ['#5b3df0', '#b8367a'], ['#0e5aa8', '#4fd1ff'], ['#b8367a', '#ff9d5c'],

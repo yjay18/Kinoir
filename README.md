@@ -17,18 +17,22 @@ release binaries are not stored in the Pages site.
 ## Highlights
 
 - Movies and episodic shows with poster art, metadata, search, and themes.
-- Featured titles rotate on Home while keeping your place in the library.
+- Nocturne Home puts the last watched title above categories, saved rows and progress.
+- Title pages include episode summaries, season navigation and links to audience reviews.
+- Lamp shows chapter boundaries, buffer progress and the source resolution reported by mpv.
 - Embedded mpv playback when built, with external IINA and in-app HLS fallbacks.
 - Persistent hover previews that survive removal of the source media file.
 - Download and unavailable-file badges based on current filesystem checks.
 - Offline semantic search through a bundled MiniLM model.
-- Library-grounded AI Concierge through an optional local Ollama installation.
+- Concierge filters playable suggestions by time remaining, with a local fallback.
+- On-device subtitle auto-sync for embedded text tracks and downloaded files.
 - Optional Whisper subtitle generation.
 - Paired, read-only Kinoir Air streaming on the local network.
 
 The core app does not require an account or paid API. Metadata lookup uses
-TVMaze and Wikipedia when requested. Optional outside-library search uses a
-user-supplied Brave Search key.
+TVMaze and Wikipedia. Opening a show with a TVMaze ID can fill missing episode
+details. Edit a title to add wide artwork, credits or a synopsis. Outside-library
+search can use a Brave Search key.
 
 ## Run from source
 
@@ -59,9 +63,32 @@ Kinoir detects installed copies and keeps them outside the core package:
 - **Whisper.cpp** — local subtitle transcription. A compatible model may be
   downloaded on first use.
 
-The app remains usable when these components are absent. Settings → Optional
-components reports Ollama, IINA and Whisper status; embedded libmpv setup is
-currently a development step.
+Settings shows the status of playback, voice and local AI components. The
+embedded player needs a matching native module and libmpv.
+
+### Concierge and reviews
+
+Choose local Ollama or supply an OpenAI or Anthropic key in Settings. Cloud
+providers receive the conversation and relevant title metadata. Rotten Tomatoes
+score lookup uses provider web search with source and range checks. Treat
+scores as estimates and use the dated link to verify them. Review text opens
+in the browser, with an explicit Epoch option on Mac. A missing season score
+stays blank.
+
+Google Antigravity is an opt-in Concierge adapter. To try it with a Gemini key,
+install the Python SDK in a separate environment using `uv`, then select Google
+Antigravity SDK in Settings. This provider can incur charges.
+
+```sh
+pack="$HOME/Library/Application Support/Kinoir/packs/antigravity"
+uv venv --python 3.12 "$pack"
+uv pip install --python "$pack/bin/python3" google-antigravity==0.1.24
+```
+
+`KINOIR_ANTIGRAVITY_PYTHON` can point at an existing environment's interpreter.
+The adapter starts a disposable process for each request with tools and
+subagents disabled, one model call and a 45-second timeout. It has no ratings
+search integration.
 
 ### Embedded player setup (macOS)
 
@@ -124,6 +151,28 @@ available episode. This works in the embedded player and its floating PiP window
 Now Playing shows the title, episode and playback position. Closing the player or
 reaching the end of playback clears the session.
 
+### Subtitle auto-sync
+
+Select a text track, then open **Player settings → Subtitles → Auto-sync**.
+The player samples speech from the selected audio track locally, with no
+transcription or audio upload. **Cancel** stops analysis, **Undo** restores the
+previous delay and rate, and **Reset** sets the delay to zero and rate to 1.
+Adjustments are scoped to the current track and playback session. A change to
+the selected audio or subtitle track cancels pending work.
+
+- **Find subtitles online** includes an **Auto-sync to speech on this Mac**
+  checkbox, enabled by default. Search and download use OpenSubtitles. A
+  different download is saved alongside any existing translation.
+- For automatic matching of local tracks on playback, turn on **Auto-sync
+  local subtitles to speech when a track opens** in Settings.
+- The player samples up to six 44-second sections, looking for a common shift
+  within 12 seconds and evidence of steady drift, including 24/25 fps changes.
+  At least three usable sections must agree. Silence, sparse dialogue, dubbing,
+  different edits and image-only subtitles can prevent a match. Keep manual
+  delay available for those cases.
+- Download cloud-only Drive media first. Sync runs in the embedded Mac player.
+  Air, IINA and the Google Drive web player manage their own timing.
+
 ## Library data
 
 New packaged installs store writable data in `~/Movies/Kinoir`:
@@ -155,6 +204,13 @@ link and QR code. A paired device can browse, stream, and use the Concierge, but
 cannot edit the library, scan folders, generate previews/subtitles, or write data
 to the Mac.
 
+Air publishes the first playable HLS segment while the rest of the film is
+being prepared. The resolution menu offers only sizes below the source, up to
+1080p and 720p. Seeking beyond the prepared range starts a new stream at that
+position. Lowering the resolution reduces traffic from Mac to viewer. A
+mounted Drive file still supplies its original bytes to the Mac. For link-only
+titles, Google controls quality in its player.
+
 Disable Air when it is not in use. Pairing is intended for trusted private Wi-Fi,
 not direct exposure to the internet.
 
@@ -166,6 +222,8 @@ npm test
 npm run build:mpv-embed
 npm run test:mpv-embed # macOS GUI smoke test; requires ffmpeg on PATH (or FFMPEG_PATH)
 npm run test:mpv-embed -- --check-ui  # AppKit controls and rendered pixels, macOS 14.4+
+npm run test:sub-sync  # local Samantha voice, speech timing, drift, undo and track replacement
+npm run test:air       # hidden Electron player, generated 1080p film, seek and quality changes
 npm run test:player-flow # slow open, damaged file, Retry, manual and timed Up Next
 npm run test:player-flow -- --check-ui  # native episode picker and Now Playing commands in PiP
 npm run dist           # unsigned local arm64 .app directory

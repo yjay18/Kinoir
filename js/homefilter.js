@@ -1,6 +1,8 @@
 /* Pure filter/sort logic for the home view; no app state or side effects. */
 
-export const DEFAULT_FILTER = { type: 'all', unwatched: false, sort: 'default', grid: false };
+import { hasDriveSource } from './drive.js';
+
+export const DEFAULT_FILTER = { drive: false, genre: '', type: 'all', unwatched: false, sort: 'default', grid: false };
 
 const yearOf = item => +(`${item.premiered || ''} ${item.dates || ''} ${item.subtitle || ''}`
   .match(/\b(19|20)\d{2}\b/)?.[0] || 0);
@@ -18,11 +20,12 @@ export const SORTS = {
 export const availableSorts = items =>
   Object.keys(SORTS).filter(key => items.filter(item => SORTS[key][1](item)).length > 1);
 
-export const isFiltering = f => f.type !== 'all' || f.unwatched;
+export const isFiltering = f => Boolean(f.type !== 'all' || f.unwatched || f.drive || f.genre);
 
 export function filterItems(items, f) {
   return items.filter(item =>
     (f.type === 'all' || item.type === f.type) &&
+    (!f.drive || hasDriveSource(item)) &&
     (!f.unwatched || !item.watched));
 }
 

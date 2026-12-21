@@ -117,6 +117,20 @@ export async function loadPreviewManifest() {
   }
 }
 
+export function hydrateStills(root, onlyId) {
+  for (const slot of root.querySelectorAll('[data-still]')) {
+    const id = slot.dataset.still;
+    if ((onlyId && onlyId !== id) || !ready.has(id) || slot.firstChild) continue;
+    const image = new Image();
+    image.alt = '';
+    image.loading = slot.closest('.hero') ? 'eager' : 'lazy';
+    image.addEventListener('load', () => slot.parentElement?.classList.add('still-ready'));
+    image.dataset.removeOnError = '';
+    image.src = '/api/preview/still/' + encodeURIComponent(id);
+    slot.append(image);
+  }
+}
+
 export const previewUrl = id => `/library/${files.get(id) || `previews/${encodeURIComponent(id)}.mp4`}`;
 
 // The file the server builds a teaser from (see firstLocalFile in server.js).
@@ -147,7 +161,7 @@ async function ensureOne(item, allowCloud) {
       body: JSON.stringify({ id: item.id, allowCloud })
     });
     const d = await r.json().catch(() => ({}));
-    if (r.ok && d.ok) { ready.add(item.id); failureMessages.delete(item.id); return true; }
+    if (r.ok && d.ok) { ready.add(item.id); hydrateStills(document, item.id); failureMessages.delete(item.id); return true; }
     // Online-only Drive file: not a failure, just not fetched in the background.
     if (d.online) { failureMessages.set(item.id, d.error); return false; }
     failureMessages.set(item.id, d.error || 'preview could not be generated');

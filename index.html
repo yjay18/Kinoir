@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="css/drive.css">
 <link rel="stylesheet" href="css/episodes.css">
 <link rel="stylesheet" href="css/chat-context.css">
+<link rel="stylesheet" href="css/nocturne.css">
 </head>
 <body>
   <!-- Ambient background -->
@@ -24,23 +25,36 @@
   </div>
 
   <!-- Top bar -->
-  <header class="topbar glass">
-    <button class="brand" id="brand" type="button" title="Home (H)" aria-label="Kinoir home and clear search">
-      Ki<span class="brand-accent">noir</span>
-    </button>
-    <div class="topbar-search">
-      <span class="search-icon">⌕</span>
-      <label class="sr-only" for="search-input">Search your library</label>
-      <input id="search-input" type="search" placeholder="Search your library…  ( / )" autocomplete="off">
-      <span id="voice-slot"></span>
-    </div>
-    <nav class="topbar-actions" aria-label="Primary actions">
-      <button class="pill-btn" id="btn-add" title="Add title (A)">＋ Add <kbd>A</kbd></button>
-      <button class="pill-btn" id="btn-chat" title="AI Concierge (C)">✦ Concierge <kbd>C</kbd></button>
-      <button class="pill-btn" id="btn-picker" title="Pick a movie (P)">♡ Pick <kbd>P</kbd></button>
-      <button class="pill-btn scope-btn" id="btn-scope" title="Suggestion scope">⌂ Library</button>
-      <button class="pill-btn" id="btn-settings" title="Settings (S)">⚙ <kbd>S</kbd></button>
+  <header class="topbar">
+    <button class="brand" id="brand" type="button" title="Home (H)">Kinoir</button>
+    <nav class="sections" aria-label="Library">
+      <button data-collection="all">Home</button>
+      <button data-collection="movie">Movies</button>
+      <button data-collection="show">Shows</button>
+      <button id="btn-chat" title="AI Concierge (C)">Concierge</button>
     </nav>
+    <div class="topbar-actions">
+      <div class="topbar-search">
+        <label for="search-input" title="Search (/)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
+          <span class="sr-only">Search your library</span>
+        </label>
+        <input id="search-input" type="search" placeholder="Search library" autocomplete="off">
+        <span id="voice-slot"></span>
+      </div>
+      <button popovertarget="library-menu" id="btn-menu" title="Library menu" aria-label="Library menu">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
+      <div id="library-menu" popover>
+        <button id="btn-picker">Pick a movie <kbd>P</kbd></button>
+        <button id="btn-add">Add title <kbd>A</kbd></button>
+        <button id="btn-edit">Edit title <kbd>E</kbd></button>
+        <button id="btn-scan-menu">Scan folders</button>
+        <button id="btn-repair">Review library</button>
+        <button id="btn-scope" title="Suggestion scope">Library only</button>
+        <button id="btn-settings">Settings <kbd>S</kbd></button>
+      </div>
+    </div>
   </header>
 
   <!-- Main view -->
@@ -50,12 +64,12 @@
   <aside id="chat-panel" class="chat-panel glass" hidden>
     <div class="chat-head">
       <div>
-        <div class="chat-title">✦ AI Concierge</div>
-        <div class="chat-sub" id="chat-sub">Runs locally on your GPU · library-only</div>
+        <div class="chat-title">Concierge</div>
+        <div class="chat-sub" id="chat-sub">Library only</div>
       </div>
       <div class="chat-scope" aria-label="Suggestion scope">
-        <button type="button" class="mode-btn active" id="chat-scope-library" title="Only suggest from your library">⌂</button>
-        <button type="button" class="mode-btn" id="chat-scope-outside" title="Allow outside suggestions">◎</button>
+        <button type="button" class="mode-btn active" id="chat-scope-library" title="Only suggest from your library">Library</button>
+        <button type="button" class="mode-btn" id="chat-scope-outside" title="Allow outside suggestions">Anywhere</button>
       </div>
       <button class="pill-btn small icon-only" id="chat-refresh" title="Refresh Concierge context" aria-label="Refresh Concierge context">⟳</button>
       <button class="pill-btn small" id="chat-close" title="Close (Esc)" aria-label="Close Concierge">✕</button>
@@ -63,6 +77,7 @@
     <div class="chat-messages" id="chat-messages"></div>
     <form class="chat-inputrow" id="chat-form">
       <input id="chat-input" type="text" placeholder="What should I watch tonight?" autocomplete="off">
+      <button id="chat-stop" type="button" hidden>Stop</button>
       <button class="pill-btn accent" type="submit" aria-label="Send message">↑</button>
     </form>
   </aside>

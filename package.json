@@ -17,6 +17,8 @@
     "install:iina-pack": "./scripts/bundle-iina.sh",
     "build:mpv-embed": "./scripts/build-mpv-embed.sh",
     "test:mpv-embed": "env -u ELECTRON_RUN_AS_NODE electron scripts/smoke-mpv-embed.js -AppleWindowTabbingMode always",
+    "test:air": "env -u ELECTRON_RUN_AS_NODE electron scripts/smoke-air.js",
+    "test:sub-sync": "env -u ELECTRON_RUN_AS_NODE electron scripts/smoke-sub-sync.js",
     "test:player-flow": "env -u ELECTRON_RUN_AS_NODE electron scripts/smoke-player-flow.js"
   },
   "devDependencies": {
@@ -28,6 +30,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.3.0",
     "ffmpeg-static": "^5.3.0",
+    "onnxruntime-node": "1.14.0",
     "openai": "^7.47.0",
     "qrcode": "^1.5.4"
   },
@@ -38,6 +41,7 @@
     "asarUnpack": [
       "**/node_modules/ffmpeg-static/**",
       "electron/native/*.node",
+      "node_modules/onnxruntime-node/bin/**/*",
       "electron/shaders/*.glsl"
     ],
     "directories": {
@@ -51,7 +55,8 @@
       "css/**/*",
       "js/**/*",
       "electron/**/*",
-      "models/Xenova/**/*"
+      "models/Xenova/**/*",
+      "!node_modules/onnxruntime-node/bin/napi-v3/{linux,win32}/**/*"
     ],
     "mac": {
       "target": [

@@ -4,7 +4,7 @@
    State lives in module maps so re-renders keep showing live progress. */
 
 import { state, isAirClient, saveLibrary } from './state.js';
-import { driveFileId } from './drive.js';
+import { driveFileId, isMountedDrive } from './drive.js';
 import { esc } from './dom.js';
 import { hasMissingLocalFile, hasMissingLocalMedia, refreshLocalAvailability } from './local-media.js';
 
@@ -12,7 +12,6 @@ const jobs = new Map();          // path -> latest job from the main process
 const fileStates = new Map();    // path -> 'online' | 'local'
 let listening = false;
 
-const DRIVE_RE = /\/Library\/CloudStorage\/GoogleDrive-[^/]+\//;
 const ACTIVE = new Set(['queued', 'downloading']);
 
 function selectedSeason(item) {
@@ -24,7 +23,7 @@ function selectedSeason(item) {
 function drivePaths(item) {
   const paths = item.type === 'movie' ? [item.localPath]
     : (item.seasons?.[selectedSeason(item)]?.episodes || []).map(ep => ep.localPath);
-  return paths.filter(p => p && DRIVE_RE.test(p));
+  return paths.filter(p => p && isMountedDrive(p));
 }
 
 const available = () => !isAirClient && Boolean(window.kinoir?.driveDownload);

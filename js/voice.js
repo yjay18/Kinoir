@@ -12,7 +12,7 @@ const HARD_LIMIT_MS = 12000;     // never record longer than this
 
 export function initVoiceSearch() {
   const slot = $('#voice-slot');
-  const input = $('#search-input');
+  let input = $('#search-input');
   // Air clients and browsers without mic support get no button at all.
   if (!slot || !input || isAirClient || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return;
 
@@ -37,7 +37,17 @@ export function initVoiceSearch() {
   meter.appendChild(fill);
   slot.append(btn, meter);
 
-  const originalPlaceholder = input.placeholder;
+  let originalPlaceholder = input.placeholder;
+  const panel = $('#chat-panel');
+  new MutationObserver(() => {
+    cancelled = true;
+    stop(true);
+    const composer = $('#chat-form');
+    if (panel.hidden) slot.append(btn, meter);
+    else { composer.insertBefore(btn, $('#chat-stop')); composer.insertBefore(meter, btn); }
+    btn.title = panel.hidden ? 'Voice search (V)' : 'Dictate a question';
+    btn.setAttribute('aria-label', btn.title);
+  }).observe(panel, { attributes: true, attributeFilter: ['hidden'] });
   let phase = 'idle';            // idle | listening | transcribing
   let rec = null;
   let stream = null;
@@ -81,6 +91,7 @@ export function initVoiceSearch() {
         body: blob
       });
       const data = await res.json().catch(() => ({}));
+      if (cancelled) { phase = 'idle'; return; }
       if (!res.ok || !data.ok) {
         toast(data.error || `Voice search failed (HTTP ${res.status})`);
       } else if (!data.text || !data.text.trim()) {
@@ -99,11 +110,15 @@ export function initVoiceSearch() {
 
   async function start() {
     if (phase !== 'idle') return;
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-    catch { toast('Microphone unavailable — check permissions'); return; }
-
-    chunks = [];
+    input = $(panel.hidden ? '#search-input' : '#chat-input');
+    originalPlaceholder = input.placeholder;
     cancelled = false;
+    phase = 'requesting';
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch { phase = 'idle'; toast('Microphone unavailable — check permissions'); return; }
+
+    if (cancelled) { releaseMic(); phase = 'idle'; return; }
+    chunks = [];
     const mimeType = MediaRecorder.isTypeSupported(MIME) ? MIME : '';
     rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
     rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };

@@ -1,6 +1,7 @@
 /* ================= Appearance themes ================= */
 
 export const THEMES = [
+  { id: 'nocturne', name: 'Nocturne', description: 'Cinema black and warm ivory', colors: ['#0a0f13', '#53626a', '#f0ce84'] },
   { id: 'aurora', name: 'Aurora', description: 'Purple and cyan glow', colors: ['#8b7bff', '#4fd1ff', '#b8367a'] },
   { id: 'ember', name: 'Ember', description: 'Warm amber and coral', colors: ['#ff9a45', '#ff5f6d', '#7d3cff'] },
   { id: 'ocean', name: 'Ocean', description: 'Deep blue and teal', colors: ['#2f80ed', '#20d6c7', '#2850a7'] },
@@ -13,7 +14,7 @@ const THEME_IDS = new Set(THEMES.map(theme => theme.id));
 const systemAppearance = window.matchMedia?.('(prefers-color-scheme: light)');
 
 export function normaliseTheme(preference) {
-  return THEME_IDS.has(preference) ? preference : 'graphite';
+  return THEME_IDS.has(preference) ? preference : 'nocturne';
 }
 
 export function resolvedTheme(preference) {

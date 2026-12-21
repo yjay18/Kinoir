@@ -21,6 +21,12 @@ export function isMovieAvailable(item) {
     driveFileId(item.link));
 }
 
+export function playbackPosition(item, log = state.watchLog.find(w => w.itemId === item.id)) {
+  if (item.type === 'movie') return isMovieAvailable(item) ? { s: 0, e: 0 } : null;
+  if (log && isEpisodeAvailable(item, log.s, log.e)) return { s: log.s, e: log.e };
+  return nextEpisode(item, 0, -1, isEpisodeAvailable);
+}
+
 export function seasonAvailability(item, s) {
   const eps = item?.seasons?.[s]?.episodes || [];
   const available = eps.filter((_, e) => isEpisodeAvailable(item, s, e)).length;

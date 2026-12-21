@@ -8,6 +8,7 @@ import { $, $$, esc, toast } from './dom.js';
 import { searchTVMaze, tvmazeEpisodes, wikiLookup, withTimeout } from './metadata.js';
 import { isPlayable } from './taxonomy.js';
 import { gradientFor } from './covers.js';
+import { openAddModal } from './modals.js';
 import { render } from './views.js';
 import { findLibraryTitleMatch } from './titlematch.js';
 import { llmComplete } from './ai.js';
@@ -19,15 +20,12 @@ const cleanWiki = t => String(t || '')
 
 let scanState = null;
 
-/* Fix a messy name with the model: it sees the folder too, since files like
-   "Alienromulus/movie.mkv" only make sense together. */
 async function llmTitle(cand, kind) {
-  const folder = String(cand.path || '').split(/[\\/]/).slice(-3, -1).join('/');
   const t = await llmComplete(
     `Identify the official ${kind === 'movie' ? 'movie' : 'TV show'} title for this media file. ` +
     'Names may be misspelled, abbreviated or run together (e.g. "Alienromulus" is "Alien: Romulus"). ' +
     `Reply with ONLY the title — no year, no season/episode, no quality tags, nothing else.\n\n` +
-    `Filename: "${cand.rawName}"${folder ? `\nFolders: "${folder}"` : ''}`);
+    `Filename: "${String(cand.rawName || '').split(/[\\/]/).pop()}"`);
   return t.replace(/^["'\s]+|["'\s]+$/g, '').split('\n')[0].slice(0, 80).trim();
 }
 
@@ -154,6 +152,7 @@ function renderReview() {
         : `<input class="scan-title-edit" data-kind="${r.kind}" data-i="${r.i}" value="${esc(r.title)}" placeholder="Type the correct title">`}
       <small>${esc(r.sub)}</small>
     </span>
+    ${r.matched ? '' : '<button type="button" class="pill-btn small" data-review-edit>Edit details</button>'}
   </label>`;
 
   const cleanupHtml = sourceless.map((it, i) => `<label class="scan-row cleanup">
@@ -181,7 +180,7 @@ function seasonsFromTvmaze(seasons) {
     name: s.name,
     episodes: s.episodes.map(ep => ({
       tvmazeId: ep.tvmazeId, season: ep.season, number: ep.number,
-      title: ep.title, airdate: ep.airdate, subtitle: ep.subtitle, runtime: ep.runtime || null, link: '', localPath: ''
+      image: ep.image, title: ep.title, airdate: ep.airdate, subtitle: ep.subtitle, runtime: ep.runtime || null, link: '', localPath: ''
     }))
   }));
 }
@@ -241,6 +240,32 @@ function applyShow(s, title) {
   for (const file of s.group.episodes) placeEpisode(show, file);
 }
 
+// Keep the detached form so checkboxes, cleanup selections and pending names survive a round trip.
+function editCandidate(button) {
+  const row = button.closest('.scan-row');
+  const input = $('.scan-title-edit', row);
+  const { kind, i } = input.dataset;
+  const entry = kind === 'show' ? scanState.shows[i] : scanState.movies[i];
+  const draft = { ...entry.draft, type: kind, title: input.value.trim() };
+  if (!entry.draft) {
+    if (kind === 'movie') draft.localPath = entry.cand.path;
+    else for (const file of entry.group.episodes) placeEpisode(draft, file);
+  }
+  const overlay = row.closest('[data-overlay]');
+  openAddModal(null, {
+    draft,
+    save(data) {
+      entry.draft = data;
+      input.value = data.title;
+      $('.scan-thumb', row).outerHTML = thumb(data.title, data.cover, data.title[0]);
+    },
+    restore() {
+      $('#modal-root').replaceChildren(overlay);
+      button.focus({ preventScroll: true });
+    }
+  });
+}
+
 function applyReview() {
   const edits = {};
   $$('.scan-title-edit').forEach(inp => { edits[`${inp.dataset.kind}:${inp.dataset.i}`] = inp.value.trim(); });
@@ -250,7 +275,10 @@ function applyReview() {
     if (!cb.checked) return;
     const i = +cb.dataset.i;
     const title = edits[`${cb.dataset.kind}:${i}`];
-    if (cb.dataset.kind === 'movie') applyMovie(scanState.movies[i], title);
+    const entry = cb.dataset.kind === 'movie' ? scanState.movies[i] : scanState.shows[i];
+    if (entry.draft && !findLibraryTitleMatch(state.library, cb.dataset.kind, title || entry.draft.title)) {
+      state.library.unshift({ ...entry.draft, title: title || entry.draft.title });
+    } else if (cb.dataset.kind === 'movie') applyMovie(entry, title);
     else applyShow(scanState.shows[i], title);
     added++;
   });
@@ -290,6 +318,8 @@ function scanModal(inner, dismissable = false, review = false) {
   const form = $('#scan-form');
   form.addEventListener('submit', e => { e.preventDefault(); if (review) applyReview(); });
   form.addEventListener('click', e => {
+    const edit = e.target.closest('[data-review-edit]');
+    if (edit) { e.preventDefault(); editCandidate(edit); return; }
     if (e.target.closest('[data-action="close-modal"]')) closeScanModal();
   });
 }

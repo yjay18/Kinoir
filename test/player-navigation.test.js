@@ -21,8 +21,9 @@ function navigation(hero) {
   const source = fs.readFileSync(path.join(__dirname, '../js/views.js'), 'utf8')
     .replace(/^import[\s\S]*?from '[^']+';$/gm, '').replace(/^export /gm, '');
   const context = {
-    state, DEFAULT_FILTER: {}, store: { get: (_key, value) => value, set() {} },
-    window: { addEventListener() {}, kinoir: {
+    state, ...require('../js/homefilter.js'), isAirClient: false, hydrateStills() {},
+    playbackPosition: () => ({ s: 0, e: 0 }), formatRuntime: () => '', store: { get: (_key, value) => value, set() {} },
+    window: { scrollTo() {}, addEventListener() {}, kinoir: {
       onEmbeddedEvent(fn) { listener = fn; },
       playEmbedded(...args) { const pending = Promise.withResolvers(); calls.push({ args, ...pending }); return pending.promise; },
       stopEmbedded(restore) { stops.push(restore); },
@@ -32,7 +33,7 @@ function navigation(hero) {
     document: { activeElement: hero?.focused, body: { classList: { contains: () => false } } },
     matchMedia: () => ({ matches: true }),
     $: (selector, root) => root === hero && hero ? hero.controls[0]
-      : ({ '#view': main, '#view .player': main, '#view [data-un-count]': count, '#hero-slot': hero }[selector] || null),
+      : ({ '#btn-edit': {}, '#view': main, '#view .player': main, '#view [data-un-count]': count, '#hero-slot': hero }[selector] || null),
     $$: (selector, root) => root === hero && hero ? hero.controls : [],
     hasMissingLocalMedia: () => false, hasMissingLocalFile: () => false, hasLocalDownload: () => false,
     esc: String, episodeCode, formatDate: String,
@@ -57,7 +58,7 @@ function navigation(hero) {
 
 test('changing the featured title restores the same button focus without scrolling', () => {
   const focused = [];
-  const buttons = () => ['previous', 'next', 'refresh'].map(name => ({
+  const buttons = () => ['play', 'details', 'previous', 'next'].map(name => ({
     focus(options) { focused.push([name, options?.preventScroll]); }
   }));
   const hero = {
@@ -65,11 +66,11 @@ test('changing the featured title restores the same button focus without scrolli
     contains(button) { return this.controls.includes(button); },
     set innerHTML(markup) { this.markup = markup; this.controls = buttons(); }
   };
-  hero.focused = hero.controls[1];
+  hero.focused = hero.controls[3];
   const n = navigation(hero);
   n.buildHeroPool(n.items);
   n.moveHero(1);
-  assert.match(hero.markup, /<h1>b<\/h1>/);
+  assert.match(hero.markup, /<h1[^>]*>b<\/h1>/);
   assert.deepEqual(focused, [['next', true]]);
 });
 

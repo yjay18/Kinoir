@@ -16,7 +16,9 @@
 
 import { state, saveLibrary, saveSettings, isAirClient } from './state.js';
 import { $ } from './dom.js';
-import { render, playItem } from './views.js';
+import { openCleanup } from './cleanup.js';
+import { openScanFlow } from './scan.js';
+import { render, playItem, selectCollection } from './views.js';
 import { syncNativePositions } from './progress.js';
 import { openAddModal, openSettings, openWelcome, loadFromFolder, importLibraryFile, closeModal } from './modals.js';
 import {
@@ -26,7 +28,7 @@ import {
 import { focusFirst } from './nav.js';
 import { initVoiceSearch } from './voice.js';
 import { attachDriveCopies } from './download.js';
-import { loadPreviewManifest, startPreviewWorker } from './previews.js';
+import { loadPreviewManifest, startPreviewWorker, hydrateStills } from './previews.js';
 import { applyTheme, watchSystemTheme } from './theme.js';
 import { startLocalAvailabilityMonitor } from './local-media.js';
 import './hover.js';               // side-effect: hover-preview listeners
@@ -92,6 +94,16 @@ new MutationObserver(() => {
 }).observe($('#modal-root'), { childList: true });
 
 /* ---------- persistent controls ---------- */
+document.querySelectorAll('[data-collection]').forEach(btn => btn.addEventListener('click', () =>
+  resetSearchAndGoHome(btn.dataset.collection)));
+$('#library-menu').addEventListener('click', event => {
+  if (event.target.closest('button')) $('#library-menu').hidePopover();
+}, true);
+$('#btn-scan-menu').addEventListener('click', () => openScanFlow());
+$('#btn-repair').addEventListener('click', () => openCleanup());
+$('#btn-edit').addEventListener('click', () => openAddModal(state.view.id));
+const topbar = $('.topbar');
+window.addEventListener('scroll', () => topbar.classList.toggle('scrolled', scrollY > 24), { passive: true });
 $('#brand').addEventListener('click', () => resetSearchAndGoHome());
 $('#btn-add').addEventListener('click', () => openAddModal());
 $('#btn-chat').addEventListener('click', () => toggleChat());
@@ -123,7 +135,10 @@ let searchTimer;
 let keywordRenderTimer;
 let searchRevision = 0;
 
-function resetSearchAndGoHome() {
+function resetSearchAndGoHome(type = 'all') {
+  selectCollection(type);
+  if (!$('#chat-panel').hidden) toggleChat(false);
+  window.scrollTo(0, 0);
   clearTimeout(searchTimer);
   clearTimeout(keywordRenderTimer);
   searchRevision += 1;
@@ -178,9 +193,7 @@ syncSuggestionScopeUi();
 render();
 void refreshNativePositions();
 startLocalAvailabilityMonitor();
-// Only the detail hero reads the manifest at render time (hover checks it live),
-// so don't rebuild every home row just because it arrived.
-loadPreviewManifest().then(() => { if (state.view.name === 'detail') render(); });
+loadPreviewManifest().then(() => hydrateStills($('#view')));
 if (isAirClient) loadFromFolder(true);             // Air viewer: the Mac's library is the truth
 else if (!state.library.length) loadFromFolder(true);   // pick up a shared library/ folder if present
 else saveLibrary();                                // recreate/update library/library.json on launch

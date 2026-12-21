@@ -3,6 +3,7 @@
 NSString *KinoirChapterTitle(NSDictionary *chapter, NSUInteger index);
 
 @interface KinoirTimeline : NSSlider
+@property double bufferSeconds;
 @property(copy) NSArray<NSDictionary *> *chapters;
 @property(copy) void (^hover)(NSEvent *);
 - (double)timeAtX:(CGFloat)x;

@@ -7,6 +7,9 @@ import { toggleChat } from './concierge.js';
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
+document.addEventListener('keydown', () => document.body.classList.add('keyboard-nav'), true);
+document.addEventListener('pointerdown', () => document.body.classList.remove('keyboard-nav'), true);
+
 function focusAndReveal(target) {
   const reduced = reducedMotion.matches || document.body.classList.contains('reduce-effects');
   const behavior = reduced ? 'instant' : 'smooth';
@@ -45,7 +48,8 @@ export function focusFirst() {
 
 function moveFocus(dx, dy) {
   const rows = $$('#view [data-navrow]')
-    .map(r => $$('.focusable', r)).filter(r => r.length);
+    .filter(r => !r.closest('[hidden]'))
+    .map(r => $$('.focusable', r).filter(el => !el.disabled && !el.closest('[hidden]'))).filter(r => r.length);
   if (!rows.length) return;
   let ri = rows.findIndex(r => r.includes(document.activeElement));
   let ci = ri >= 0 ? rows[ri].indexOf(document.activeElement) : 0;
@@ -69,6 +73,7 @@ function isTyping(e) {
 }
 
 document.addEventListener('keydown', e => {
+  if ($('#library-menu')?.matches(':popover-open')) return;
   // Escape works everywhere
   if (e.key === 'Escape') {
     if (modalOpen()) { closeModal(); return; }
@@ -94,7 +99,7 @@ document.addEventListener('keydown', e => {
     case 's': case 'S': if (!isAirClient) openSettings(); break;
     case 'p': case 'P': state.view = { name: 'picker' }; render(); break;
     case 'n': case 'N': playNextEpisode(); break;
-    case 'h': case 'H': state.view = { name: 'home' }; render(); break;
+    case 'h': case 'H': $('#brand').click(); break;
     case 'e': case 'E': if (!isAirClient && state.view.name === 'detail') openAddModal(state.view.id); break;
   }
 });

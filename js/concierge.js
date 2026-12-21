@@ -2,15 +2,16 @@
 import { state, store, saveSettings, saveLibrary, isAirClient } from './state.js';
 import { $, esc, toast } from './dom.js';
 import { coverSrc, gradientFor } from './covers.js';
-import { episodeCode, formatShowDates } from './format.js';
-import { itemRecommendationProfile, isPlayable } from './taxonomy.js';
+import { episodeCode, formatShowDates, timeBudget, viewingMinutes } from './format.js';
+import { llmStream } from './ai.js';
+import { itemRecommendationProfile } from './taxonomy.js';
 import { braveContext, wantsWebContext } from './metadata.js';
 import { focusFirst } from './nav.js';
 import { render, playItem, playEpisode, rememberWatchPosition, removeFromContinueWatching } from './views.js';
 import { createSmartRow, removeSmartRow } from './smartrows.js';
 import { isActionIntent, stripActionLines, parseActionLines, validateAction } from './chat-actions.js';
 import {
-  episodeAt, isEpisodeAvailable, isMovieAvailable, seasonAvailability, setEpisodeWatched,
+  playbackPosition, episodeAt, isEpisodeAvailable, isMovieAvailable, seasonAvailability, setEpisodeWatched,
   markWatchedThrough, setSeasonWatched, progressSummary, formatRuntime
 } from './progress.js';
 import { pickerShortlist } from './picker.js';
@@ -33,8 +34,7 @@ function clearChat() {
   chatBusy = false;
   chatLog = [];
   dismissedFocusId = null;
-  const sendButton = $('#chat-form button[type="submit"]');
-  if (sendButton) sendButton.disabled = false;
+  setSending(false);
   const input = $('#chat-input');
   if (input) input.value = '';
 }
@@ -53,7 +53,7 @@ export function syncSuggestionScopeUi() {
   const btn = $('#btn-scope');
   if (btn) {
     btn.classList.toggle('outside', outside);
-    btn.textContent = outside ? '◎ Outside' : '⌂ Library';
+    btn.textContent = outside ? 'Allow outside ideas ✓' : 'Library only ✓';
     btn.title = outside
       ? 'Outside suggestions enabled'
       : 'Library-only suggestions';
@@ -65,7 +65,7 @@ export function syncSuggestionScopeUi() {
     ? (state.settings.useBraveSearch && braveConfigured()
       ? 'Outside suggestions · Brave context on'
       : 'Outside suggestions · model knowledge')
-    : 'Your concierge · library-only';
+    : 'Your library only';
   const input = $('#chat-input');
   if (input) input.placeholder = outside
     ? 'Ask for library or outside ideas…'
@@ -227,6 +227,7 @@ export function toggleChat(open) {
   const wasOpen = !panel.hidden;
   panel.hidden = open === undefined ? !panel.hidden : !open;
   if (wasOpen && panel.hidden) clearChat();
+  $('#btn-chat').setAttribute('aria-expanded', String(!panel.hidden));
   if (!panel.hidden) {
     buildConciergeContext();
     syncFocusChip();
@@ -243,13 +244,14 @@ export function renderChat() {
   if (!box.dataset.actionsBound) {
     box.dataset.actionsBound = 'true';
     box.addEventListener('click', onChatActionClick);
+    box.addEventListener('click', event => { if (event.target.matches('[data-prompt]')) sendChat(event.target.textContent); });
   }
   if (!chatLog.length) {
     const outside = state.settings.allowOutsideSuggestions;
-    box.innerHTML = `<div class="msg assistant">Hi! I'm your concierge. Ask me anything about films
-and TV, or just chat. ${outside
-  ? `Outside suggestions are <b>on</b>, so I can point you to great stuff beyond your library too${state.settings.useBraveSearch && braveConfigured() ? ', with live Brave search when it helps' : ''}.`
-  : `I'm in <b>library-only</b> mode — every recommendation will come from a title you own.`}\n\nI can also update your lists — try “add Dune to Continue Watching” or “clear Continue Watching”.\n\nTop icons: ⌂ library-only · ◎ outside suggestions. Press ⟳ to refresh my snapshot of your library.</div>`;
+    box.innerHTML = `<section class="chat-welcome"><h2>What are you in the mood for?</h2>
+      <p>${outside ? 'Include ideas beyond your library.' : 'Pick something you can play now, or ask about a title.'}</p>
+      ${['I have 45 minutes. What should I watch?', 'Pick a film I haven’t seen', 'What should I finish tonight?'].map(q =>
+        `<button type="button" data-prompt>${q}</button>`).join('')}</section>`;
     return;
   }
   box.innerHTML = chatLog.map((m, index) =>
@@ -404,7 +406,7 @@ async function runChatActions(raw, message, catalogue, focusNumber) {
           result.label = `✓ Opened ${title}`;
           break;
         case 'play': {
-          if (!isPlayable(item)) throw new Error(`${title} needs a local file or Drive link first`);
+          if (!playbackPosition(item)) throw new Error(`${title} needs a local file or Drive link first`);
           toggleChat(false);
           if (action.season !== undefined) {
             if (!playEpisode(item.id, action.s, action.e))
@@ -482,12 +484,14 @@ function chatCardsHtml(cards, opts = {}) {
   return `<div class="chat-cards ${opts.playlist ? 'playlist' : ''}">${cards.map((card, idx) => {
     const i = card.item;
     const log = state.watchLog.find(w => w.itemId === i.id);
-    const sub = i.type === 'show'
-      ? (log ? `Resume ${episodeCode(i, log.s, log.e, ' ')}` : 'Series · play E1')
-      : (log ? 'Film · resume' : 'Film · play');
-    const src = coverSrc(i);
+    const pos = playbackPosition(i, log);
+    if (!pos) return '';
+    const minutes = remaining(i);
+    const sub = [i.type === 'show' ? episodeCode(i, pos.s, pos.e) : 'Film',
+      minutes && `${minutes} min${log?.pos ? ' left' : ''}`].filter(Boolean).join('　·　');
+    const src = i.backdrop || i.seasons?.[pos.s]?.episodes[pos.e]?.image || coverSrc(i);
     return `<button class="chat-card ${opts.playlist ? 'playlist-card' : ''}" data-chat-play="${esc(i.id)}">
-      ${opts.playlist ? `<span class="chat-card-rank">${idx + 1}</span>` : ''}
+      ${opts.playlist ? `<span class="chat-card-rank">${idx ? 'A shorter option' : 'For tonight'}</span>` : ''}
       <span class="chat-card-cover" style="background:${gradientFor(i.title)}">
         ${src ? `<img src="${esc(src)}" alt="">` : esc((i.title[0] || '?').toUpperCase())}
       </span>
@@ -515,9 +519,22 @@ function recommendationTerms(text) {
     .filter(word => word.length > 2 && !recommendationStopWords.has(word));
 }
 
+function remaining(item) {
+  const log = state.watchLog.find(w => w.itemId === item.id);
+  const position = playbackPosition(item, log);
+  if (!position) return null;
+  const { s, e } = position;
+  const same = (log?.s ?? 0) === s && (log?.e ?? 0) === e;
+  return viewingMinutes(item.type === 'movie' ? item : episodeAt(item, s, e), same ? log : null);
+}
+
 function matchesRequestedType(item, request) {
+  if (!playbackPosition(item)) return false;
+  const budget = timeBudget(request);
+  if (budget && (remaining(item) ?? Infinity) > budget) return false;
+  if (/\b(unwatched|haven['’]t seen|not seen)\b/i.test(request) && item.watched) return false;
   const wantsMovie = /\b(movie|movies|film|films)\b/i.test(request);
-  const wantsShow = /\b(show|shows|series|binge)\b/i.test(request);
+  const wantsShow = /\b(show(?! me)|shows|series|episode|binge)\b/i.test(request);
   if (wantsMovie && !wantsShow) return item.type === 'movie';
   if (wantsShow && !wantsMovie) return item.type === 'show';
   return true;
@@ -539,13 +556,12 @@ function fallbackLibraryPicks(request, max = 4) {
     if (wantsShow) score += item.type === 'show' ? 4 : -2;
     if (wantsResume && inProgress.has(item.id)) score += 8;
     if (!item.watched) score += 2;
-    if (isPlayable(item)) score += 1;
     return { item, score, index };
   }).sort((a, b) => b.score - a.score || a.index - b.index)
     .slice(0, Math.min(max, state.library.length)).map(entry => entry.item);
 }
 
-function parseGroundedPicks(raw, request) {
+function parseGroundedPicks(raw, request, catalogue) {
   const source = String(raw || '').replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
   const start = source.indexOf('{');
   const end = source.lastIndexOf('}');
@@ -558,12 +574,12 @@ function parseGroundedPicks(raw, request) {
   const validated = [];
   for (const pick of picks) {
     const number = Number(pick?.catalogNumber ?? pick?.id);
-    let item = Number.isInteger(number) && number >= 1 ? state.library[number - 1] : null;
+    let item = Number.isInteger(number) && number >= 1 ? catalogue[number - 1] : null;
     if (!item && pick?.title) {
       const wanted = String(pick.title).trim().toLowerCase();
       item = state.library.find(candidate => candidate.title.toLowerCase() === wanted);
     }
-    if (!item || !matchesRequestedType(item, request) || used.has(item.id)) continue;
+    if (!item || !state.library.includes(item) || !matchesRequestedType(item, request) || used.has(item.id)) continue;
     used.add(item.id);
     validated.push(item);
     if (validated.length === 5) break;
@@ -592,19 +608,20 @@ function groundedReason(item, request) {
   return `${item.type === 'show' ? 'Series' : 'Film'} from your library.`;
 }
 
-function groundedRecommendationMessage(request, raw) {
-  const picked = parseGroundedPicks(raw, request);
-  const items = picked.length ? picked : fallbackLibraryPicks(request);
-  if (!items.length) return {
-    text: 'Your library is empty, so I do not have a library-only recommendation yet.',
-    cards: [], cardReasons: [], cardStyle: 'playlist'
+function groundedRecommendationMessage(request, raw, catalogue) {
+  const picked = parseGroundedPicks(raw, request, catalogue);
+  const ranked = fallbackLibraryPicks(request, state.library.length);
+  const first = picked[0] || ranked[0];
+  if (!first) return {
+    text: timeBudget(request) ? 'No playable match with a known runtime fits that window.' : 'I couldn’t find a playable match in your library.',
+    cards: []
   };
-  const reasons = items.map(item => groundedReason(item, request));
+  const shorter = [...picked, ...ranked].find(item => item !== first && remaining(item) && remaining(item) < remaining(first));
+  const items = shorter ? [first, shorter] : [first];
   return {
-    text: `Here are my best matches from your library:\n\n${items.map((item, index) =>
-      `${index + 1}. ${item.title} — ${reasons[index]}`).join('\n')}`,
+    text: picked.length ? 'My pick from your library' : 'Matched locally from your library',
     cards: items.map(item => item.id),
-    cardReasons: reasons,
+    cardReasons: items.map(item => groundedReason(item, request)),
     cardStyle: 'playlist'
   };
 }
@@ -639,7 +656,8 @@ function librarySummary() {
       i.type === 'movie' ? formatRuntime(i.runtime) && `runtime: ${formatRuntime(i.runtime)}`
         : averageEpisodeRuntime(i) && `avg episode: ${averageEpisodeRuntime(i)}`,
       i.subtitle && `about: ${i.subtitle}`,
-      isPlayable(i) ? 'playable: yes' : 'playable: missing Drive link',
+      playbackPosition(i) ? 'playable: yes' : 'unavailable',
+      remaining(i) && `remaining: ${remaining(i)} min`,
       i.watched && 'watched: yes'
     ]
       .filter(Boolean).join('; ');
@@ -684,42 +702,19 @@ function setChatStatus(text) {
   $('#chat-messages').scrollTop = $('#chat-messages').scrollHeight;
 }
 
-// POST to /api/concierge and read Ollama's NDJSON stream, firing onToken per delta.
-async function streamOllama(messages, temperature, onToken, format) {
-  const res = await fetch('/api/concierge', {
-    method: 'POST',
-    signal: chatAbort?.signal,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: state.settings.model || 'llama3.2', messages, temperature, format })
-  });
-  if (!res.ok || !res.body) {
-    let msg = `HTTP ${res.status}`;
-    try { const j = await res.json(); if (j.error) msg = j.error; } catch { /* keep status */ }
-    throw new Error(msg);
-  }
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    let nl;
-    while ((nl = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, nl).trim();
-      buf = buf.slice(nl + 1);
-      if (!line) continue;
-      let obj;
-      try { obj = JSON.parse(line); } catch { continue; }
-      if (obj.error) throw new Error(obj.error);
-      const delta = obj.message?.content || '';
-      if (delta) onToken(delta);
-      if (obj.done) return;
-    }
-  }
-  const tail = buf.trim();
-  if (tail) { try { const o = JSON.parse(tail); if (o.message?.content) onToken(o.message.content); } catch { /* ignore */ } }
+function setSending(busy) {
+  $('#chat-form button[type="submit"]').hidden = busy;
+  $('#chat-stop').hidden = !busy;
 }
+
+$('#chat-stop').addEventListener('click', () => {
+  chatAbort?.abort();
+  chatAbort = null;
+  chatBusy = false;
+  setSending(false);
+  if (chatLog.at(-1)?.role === 'assistant' && !chatLog.at(-1).text) chatLog.pop();
+  renderChat();
+});
 
 export async function sendChat(text) {
   if (chatBusy) { toast('Let me finish this reply first'); return; }
@@ -733,13 +728,12 @@ export async function sendChat(text) {
   }
   chatBusy = true;
   const controller = chatAbort = new AbortController();
-  const sendButton = $('#chat-form button[type="submit"]');
-  if (sendButton) sendButton.disabled = true;
+  setSending(true);
   saveChat();
   renderChat();
 
   const outsideMode = state.settings.allowOutsideSuggestions;
-  const wantsRecommendation = !wantsAction && isRecommendationIntent(text);
+  const wantsRecommendation = !wantsAction && (isRecommendationIntent(text) || timeBudget(text) !== null);
 
   // Outside mode streams the model naturally. Library-only recommendation requests use
   // validated catalogue numbers so an invented/outside title can never reach the UI.
@@ -749,6 +743,7 @@ export async function sendChat(text) {
     setChatStatus('checking Brave Search…');
     try { webCtx = await braveContext(text); } catch { /* search is optional context */ }
   }
+  if (controller.signal.aborted) return;
   setChatStatus('thinking…');
 
   try {
@@ -843,16 +838,19 @@ or any number that is not present in the catalogue. Re-check every number before
     if (groundedRecommendation) {
       let raw = '';
       setChatStatus('checking your library…');
-      await streamOllama(messages, 0.2, delta => { raw += delta; }, 'json');
-      Object.assign(reply, groundedRecommendationMessage(text, raw));
+      try {
+        await llmStream(messages, delta => { raw += delta; }, { format: 'json', temperature: 0.2, signal: controller.signal });
+      } catch { raw = ''; }
+      if (controller.signal.aborted) return;
+      Object.assign(reply, groundedRecommendationMessage(text, raw, catalogue));
     } else {
       let raw = '';
-      await streamOllama(messages, outsideMode ? 0.85 : 0.6, delta => {
+      await llmStream(messages, delta => {
         $('#chat-status')?.remove();
         raw += delta;
         reply.text = stripActionLines(raw);
         scheduleRenderChat();
-      });
+      }, { temperature: outsideMode ? 0.85 : 0.6, signal: controller.signal });
       if (controller.signal.aborted) return;
       await runChatActions(raw, reply, catalogue, focusNumber || undefined);
     }
@@ -870,7 +868,7 @@ or any number that is not present in the catalogue. Re-check every number before
     if (controller === chatAbort) {
       chatAbort = null;
       chatBusy = false;
-      if (sendButton) sendButton.disabled = false;
+      setSending(false);
       saveChat();
       renderChat();
     }

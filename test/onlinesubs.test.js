@@ -41,3 +41,16 @@ test('download refuses links to other hosts', async () => {
   await assert.rejects(download({ file: '/tmp/a.mkv', link: 'https://evil.example/x.gz' }), /unexpected subtitle host/);
   await assert.rejects(download({ file: '/tmp/a.mkv', link: 'http://dl.opensubtitles.org/x.gz' }), /unexpected subtitle host/);
 });
+
+test('downloading another translation preserves existing files and reuses identical results', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kinoir-subs-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  t.mock.method(global, 'fetch', async () => new Response('new subtitles'));
+  const options = { file: path.join(dir,'movie.mkv'), link: 'https://dl.opensubtitles.org/test.gz', lang: 'en' };
+  const existing = path.join(dir, 'movie.en.srt');
+  await fs.writeFile(existing, 'original');
+  const saved = await download(options);
+  assert.equal(await fs.readFile(existing, 'utf8'), 'original');
+  assert.equal(await fs.readFile(saved, 'utf8'), 'new subtitles');
+  assert.equal(await download(options), saved);
+});

@@ -166,7 +166,7 @@ async function renderBody(item) {
     }
     body.innerHTML =
       (d.whisper ? '' : `<div class="hint" style="margin-bottom:10px">Whisper is an optional component.
-        Open <b>Settings → Optional components</b> to set it up.</div>`) +
+        Open <b>Settings → Playback, voice and local AI</b> to set it up.</div>`) +
       `<div class="hint" style="margin-bottom:10px">Transcribed on-device with Whisper — nothing leaves
         your Mac. The .vtt is saved next to the video, so IINA and the in-app player pick it up
         automatically.</div>` +

@@ -37,7 +37,7 @@ export const state = {
       alwaysPip: false,
       upNextSeconds: DEFAULT_UP_NEXT_DELAY,
       reduceEffects: false,
-      theme: 'graphite',
+      theme: 'nocturne',
       mediaRoots: [],
       spoilerMode: 'strict'
     },
@@ -55,8 +55,8 @@ state.settings.allowOutsideSuggestions = Boolean(state.settings.allowOutsideSugg
 if (!UP_NEXT_DELAYS.includes(state.settings.upNextSeconds)) state.settings.upNextSeconds = DEFAULT_UP_NEXT_DELAY;
 state.settings.useBraveSearch = Boolean(state.settings.useBraveSearch &&
   (state.settings.braveKeyConfigured || state.settings.braveKey));
-state.settings.theme = ['aurora', 'ember', 'ocean', 'graphite', 'daylight', 'system']
-  .includes(state.settings.theme) ? state.settings.theme : 'graphite';
+state.settings.theme = ['nocturne', 'aurora', 'ember', 'ocean', 'graphite', 'daylight', 'system']
+  .includes(state.settings.theme) ? state.settings.theme : 'nocturne';
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
 

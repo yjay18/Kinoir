@@ -90,8 +90,8 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
     try {
       const png = await expectPicture(ui, name, image => {
         const { width, height } = image.getSize();
-        const [r, g, b] = rgb(image, width / 2 - 13, height - 64);
-        return r > 140 && r < 215 && g > 120 && g < 210 && b > 210 && markers(image, false).startsWith('RG');
+        const [r, g, b] = rgb(image, Math.round(width * 0.045) + 49, height - 53);
+        return r > 225 && g > 220 && b > 205 && markers(image, false).startsWith('RG');
       });
       fs.writeFileSync(file, png);
     } catch (error) {
@@ -160,6 +160,9 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
   assert.equal(nowPlaying.next, true);
   player.command(['set', 'pause', 'yes']);
   await waitFor(() => ui.nowPlaying().paused && ui.nowPlaying().rate === 0, 'Now Playing pauses with the player');
+  // Only the corner colors are compared. Keep large Retina PNGs cheap to write on a busy Mac.
+  player.command(['set', 'screenshot-high-bit-depth', 'no']);
+  player.command(['set', 'screenshot-png-compression', '1']);
   await picture(true, 'BRYG');
   openSettings();
   assert.equal(ui.control('Clockwise rotation'), '90°');
@@ -252,7 +255,7 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
     const { width, height } = image.getSize();
     if (width !== 480 || height !== 270) return false;
     const [r, g, b] = rgb(image, width / 2 - 11, height - 30);
-    return b > 210 && r > 140 && r < 215 && g > 120 && g < 210;
+    return r > 225 && g > 220 && b > 205;
   });
   if (output) fs.writeFileSync(path.join(output, 'pip.png'), pip);
   ui.control('Episodes and chapters', ['Previous episode']);

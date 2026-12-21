@@ -32,16 +32,25 @@ NSString *KinoirChapterTitle(NSDictionary *chapter, NSUInteger index) {
 }
 
 - (void)drawRect:(NSRect)dirty {
-  [super drawRect:dirty];
-  if (!self.chapters.count || self.maxValue <= 0) return;
   NSRect travel = self.travel;
-  CGFloat y = self.isFlipped ? NSMaxY(travel) + 1 : NSMinY(travel) - 5;
-  [[NSColor colorWithWhite:1 alpha:0.78] setFill];
+  CGFloat y = round(NSMidY(self.bounds)), width = NSWidth(travel);
+  double duration = MAX(1, self.maxValue);
+  CGFloat head = round(width * self.doubleValue / duration), base = NSMinX(travel);
+  CGFloat buffered = MIN(width, head + width * MAX(0, self.bufferSeconds) / duration);
+  [[NSColor colorWithWhite:1 alpha:0.23] setFill];
+  NSRectFill(NSMakeRect(base, y - 2, width, 4));
+  [[NSColor colorWithWhite:1 alpha:0.42] setFill];
+  NSRectFill(NSMakeRect(base + head, y - 2, buffered - head, 4));
+  [self.trackFillColor setFill];
+  NSRectFill(NSMakeRect(base, y - 2, head, 4));
+  [[NSColor colorWithWhite:0.03 alpha:0.96] setFill];
   for (NSDictionary *chapter in self.chapters) {
     double t = [chapter[@"time"] doubleValue];
-    if (t <= 0 || t >= self.maxValue) continue;
-    NSRectFill(NSMakeRect(round(NSMinX(travel) + NSWidth(travel) * t / self.maxValue), y, 2, 4));
+    if (t <= 0 || t >= duration) continue;
+    NSRectFill(NSMakeRect(base + round(width * t / duration) - 1, y - 2, 3, 4));
   }
+  [self.trackFillColor setFill];
+  NSRectFill(NSMakeRect(base + head - 1, y - 10, 2, 20));
 }
 @end
 

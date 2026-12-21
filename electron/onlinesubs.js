@@ -75,14 +75,26 @@ async function download({ file, link, encoding, lang } = {}) {
   if (!res.ok) throw new Error(`subtitle download failed: HTTP ${res.status}`);
   let bytes = Buffer.from(await res.arrayBuffer());
   if (bytes.length > 5e6) throw new Error('subtitle file is too large');
-  if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = zlib.gunzipSync(bytes);
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = zlib.gunzipSync(bytes, { maxOutputLength: 5e6 });
   let text;
   try { text = new TextDecoder(String(encoding || 'utf-8').toLowerCase()).decode(bytes); }
   catch { text = bytes.toString('utf8'); }
   const tag = /^[a-z]{2,3}$/.test(lang || '') ? lang : 'en';
-  const out = `${file.replace(/\.[^.]+$/, '')}.${tag}.srt`;
-  await fsp.writeFile(out, text.replace(/^﻿/, ''), 'utf8');
-  return out;
+  const base = path.join(path.dirname(file), path.parse(file).name);
+  text = text.replace(/^\uFEFF/, '');
+  for (let i = 1; i <= 100; i++) {
+    const out = `${base}${i === 1 ? '' : '.' + i}.${tag}.srt`;
+    try {
+      await fsp.writeFile(out, text, { flag: 'wx' });
+      return out;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      const existing = await fsp.lstat(out);
+      if (existing.isFile() && existing.size === Buffer.byteLength(text) && await fsp.readFile(out, 'utf8') === text)
+        return out;
+    }
+  }
+  throw new Error('Too many subtitle versions for this language');
 }
 
 module.exports = { search, download, movieHash, searchUrl, shapeResults };

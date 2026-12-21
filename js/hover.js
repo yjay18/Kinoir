@@ -13,6 +13,15 @@ pop.hidden = true;
 document.body.appendChild(pop);
 let popCardId = null, popShowTimer = null, popHideTimer = null;
 let popRevision = 0;
+let heroTeaser;
+function stopHero() {
+  if (!heroTeaser) return;
+  heroTeaser.pause();
+  heroTeaser.removeAttribute('src');
+  heroTeaser.load();
+  heroTeaser.remove();
+  heroTeaser = null;
+}
 let popSourceCard = null;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const previewsEnabled = () => !state.settings.reduceEffects &&
@@ -106,9 +115,10 @@ export function hidePop() {
   clearTimeout(popHideTimer);
   popShowTimer = null;
   popHideTimer = null;
-  if (pop.hidden) return;            // scroll calls this every frame; nothing left to undo
+  stopHero();
   ++popRevision;
-  $('.pop-teaser', pop)?.pause();
+  if (pop.hidden) return;            // scroll calls this every frame; nothing left to undo
+  stopTeaser();
   pop.hidden = true;
   pop.inert = true;
   popCardId = null;
@@ -124,21 +134,48 @@ reducedMotion.addEventListener('change', () => { if (reducedMotion.matches) stop
 new MutationObserver(() => { if (!previewsEnabled()) stopTeaser(); })
   .observe(document.body, { attributes: true, attributeFilter: ['class'] });
 
-$('#view').addEventListener('mouseover', e => {
+function previewAfterDwell(e) {
+  if (!previewsEnabled()) return;
+  const hero = e.target.closest('[data-preview-title]');
+  if (hero) {
+    if (hero.contains(e.relatedTarget)) return;
+    hidePop();
+    const id = hero.dataset.previewTitle;
+    const revision = ++popRevision;
+    popShowTimer = setTimeout(async () => {
+      const item = state.library.find(i => i.id === id);
+      if (!hasPreview(id) && !await requestPreview(item, { opportunistic: true })) return;
+      if (!hero.isConnected || revision !== popRevision || !previewsEnabled() || document.hidden) return;
+      const video = heroTeaser = document.createElement('video');
+      video.className = 'hero-teaser';
+      video.dataset.previewReveal = '';
+      video.autoplay = video.loop = video.playsInline = video.muted = true;
+      video.src = previewUrl(id);
+      video.onerror = () => { if (video === heroTeaser) stopHero(); };
+      $('.art', hero).append(video);
+    }, 850);
+    return;
+  }
   const card = e.target.closest('.card[data-open]');
   if (!card || (e.relatedTarget && card.contains(e.relatedTarget))) return;
   clearTimeout(popHideTimer);
   if (card.dataset.open === popCardId && !pop.hidden) return;
   clearTimeout(popShowTimer);
   popShowTimer = setTimeout(() => showPop(card), 750);   // dwell before the preview opens
-});
-$('#view').addEventListener('mouseout', e => {
+}
+function leavePreview(e) {
+  const hero = e.target.closest('[data-preview-title]');
+  if (hero && !hero.contains(e.relatedTarget)) { hidePop(); return; }
   const card = e.target.closest('.card[data-open]');
   if (!card) return;
   if (e.relatedTarget && (pop.contains(e.relatedTarget) || card.contains(e.relatedTarget))) return;
   clearTimeout(popShowTimer);
   popHideTimer = setTimeout(hidePop, 200);
-});
+}
+for (const name of ['mouseover', 'focusin']) $('#view').addEventListener(name, previewAfterDwell);
+for (const name of ['mouseout', 'focusout']) $('#view').addEventListener(name, leavePreview);
+window.addEventListener('blur', hidePop);
+reducedMotion.addEventListener('change', hidePop);
 pop.addEventListener('mouseenter', () => clearTimeout(popHideTimer));
 pop.addEventListener('mouseleave', () => { if (!pop.contains(document.activeElement)) popHideTimer = setTimeout(hidePop, 200); });
 pop.addEventListener('focusin', () => clearTimeout(popHideTimer));

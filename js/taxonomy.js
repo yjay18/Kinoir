@@ -4,6 +4,8 @@ import { formatShowDates } from './format.js';
 import { state, saveLibrary } from './state.js';
 
 const GENRE_ALIASES = {
+  'action': 'Action & Adventure',
+  'adventure': 'Action & Adventure',
   'sci fi': 'Sci-Fi & Fantasy',
   'sci-fi': 'Sci-Fi & Fantasy',
   'science fiction': 'Sci-Fi & Fantasy',

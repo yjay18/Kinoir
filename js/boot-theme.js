@@ -2,8 +2,8 @@
 (() => {
   try {
     const saved = JSON.parse(localStorage.getItem('kinoir:settings') ?? localStorage.getItem('lf:settings') ?? '{}');
-    const choices = ['aurora', 'ember', 'ocean', 'graphite', 'daylight', 'system'];
-    const preference = choices.includes(saved.theme) ? saved.theme : 'graphite';
+    const choices = ['nocturne', 'aurora', 'ember', 'ocean', 'graphite', 'daylight', 'system'];
+    const preference = choices.includes(saved.theme) ? saved.theme : 'nocturne';
     const theme = preference === 'system'
       ? (matchMedia('(prefers-color-scheme: light)').matches ? 'daylight' : 'aurora')
       : preference;

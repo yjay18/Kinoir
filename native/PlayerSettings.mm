@@ -2,7 +2,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 NSColor *KinoirPlayerAccent(void) {
-  return [NSColor colorWithSRGBRed:0.72 green:0.67 blue:1 alpha:1];
+  return [NSColor colorWithSRGBRed:0.96 green:0.81 blue:0.47 alpha:1];
 }
 
 @implementation KinoirPlayerPanel
@@ -10,10 +10,10 @@ NSColor *KinoirPlayerAccent(void) {
   if ((self = [super initWithFrame:frame])) {
     self.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     self.wantsLayer = YES;
-    self.layer.backgroundColor = [NSColor colorWithSRGBRed:0.085 green:0.083 blue:0.11 alpha:0.96].CGColor;
+    self.layer.backgroundColor = [NSColor colorWithSRGBRed:0.055 green:0.063 blue:0.068 alpha:0.96].CGColor;
     self.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.20].CGColor;
     self.layer.borderWidth = 1;
-    self.layer.cornerRadius = 16;
+    self.layer.cornerRadius = 9;
     self.layer.cornerCurve = kCACornerCurveContinuous;
     self.layer.masksToBounds = YES;
   }
@@ -33,7 +33,7 @@ NSColor *KinoirPlayerAccent(void) {
   void (^_command)(NSArray<NSString *> *);
   void (^_dismiss)(void);
   NSTextField *_heading, *_delayValue, *_display;
-  NSButton *_close;
+  NSButton *_close, *_sync, *_undo;
   NSSegmentedControl *_tabs, *_rotation, *_fit;
   NSButton *_horizontal, *_vertical;
   NSPopUpButton *_speed, *_track, *_scale, *_output;
@@ -50,7 +50,7 @@ NSColor *KinoirPlayerAccent(void) {
   NSSegmentedControl *s = [NSSegmentedControl segmentedControlWithLabels:labels
     trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:action];
   s.segmentStyle = NSSegmentStyleRounded;
-  s.selectedSegmentBezelColor = [NSColor colorWithSRGBRed:0.41 green:0.34 blue:0.68 alpha:1];
+  s.selectedSegmentBezelColor = [NSColor colorWithSRGBRed:0.59 green:0.43 blue:0.17 alpha:1];
   s.segmentDistribution = NSSegmentDistributionFillEqually;
   s.accessibilityLabel = label;
   return s;
@@ -168,6 +168,15 @@ NSColor *KinoirPlayerAccent(void) {
     [self addRow:audio ? @"Audio delay" : @"Delay" value:timing];
     [self refreshProperty:audio ? @"audio-delay" : @"sub-delay"];
     if (!audio) {
+      _sync = [NSButton buttonWithTitle:@"Auto-sync" target:self action:@selector(syncSubtitles:)];
+      _sync.accessibilityLabel = @"Auto-sync subtitles";
+      _sync.toolTip = @"Match the selected text track to speech on this Mac";
+      _undo = [NSButton buttonWithTitle:@"Undo" target:self action:@selector(undoSync:)];
+      _undo.accessibilityLabel = @"Undo subtitle sync";
+      NSStackView *buttons = [NSStackView stackViewWithViews:@[_sync, _undo]];
+      buttons.spacing = 8;
+      [self addRow:@"Speech" value:buttons];
+      [self refreshProperty:@"sync-state"];
       NSButton *search = [NSButton buttonWithTitle:@"Find subtitles online…" target:self action:@selector(findSubtitles:)];
       [self addRow:@"" value:search];
     }
@@ -199,6 +208,8 @@ NSColor *KinoirPlayerAccent(void) {
 }
 
 - (void)closeSettings:(id)sender { _dismiss(); }
+- (void)syncSubtitles:(id)sender { _command(@[@"script-message", @"kinoir", @"sub-sync"]); }
+- (void)undoSync:(id)sender { _command(@[@"script-message", @"kinoir", @"sub-undo"]); }
 - (void)findSubtitles:(id)sender {
   _command(@[@"script-message", @"kinoir", @"subs"]);
   _dismiss();
@@ -214,7 +225,10 @@ NSColor *KinoirPlayerAccent(void) {
   _command(@[@"set", _tabs.selectedSegment == 1 ? @"audio-delay" : @"sub-delay",
              [NSString stringWithFormat:@"%.2f", s.doubleValue]]);
 }
-- (void)resetDelay:(id)sender { _delay.doubleValue = 0; [self changeDelay:_delay]; }
+- (void)resetDelay:(id)sender {
+  if (_tabs.selectedSegment == 2) _command(@[@"script-message", @"kinoir", @"sub-reset"]);
+  else { _delay.doubleValue = 0; [self changeDelay:_delay]; }
+}
 - (void)pickOutput:(NSPopUpButton *)p { _command(@[@"set", @"audio-device", p.selectedItem.representedObject]); }
 - (void)pickTrack:(NSPopUpButton *)p {
   _command(@[@"set", _tabs.selectedSegment == 1 ? @"aid" : @"sid", p.selectedItem.representedObject]);
@@ -274,7 +288,13 @@ NSColor *KinoirPlayerAccent(void) {
 - (void)refreshProperty:(NSString *)name {
   id v = _properties[name];
   NSInteger tab = _tabs.selectedSegment;
-  if (tab == 0 && [name isEqual:@"video-rotate"]) {
+  if (tab == 2 && [name isEqual:@"sync-state"]) {
+    BOOL busy = [v isEqual:@"busy"];
+    _sync.title = busy ? @"Matching…" : @"Auto-sync";
+    _sync.enabled = !busy;
+    _undo.title = busy ? @"Cancel" : @"Undo";
+    _undo.enabled = busy || [v isEqual:@"applied"];
+  } else if (tab == 0 && [name isEqual:@"video-rotate"]) {
     NSInteger degrees = [v integerValue];
     _rotation.selectedSegment = degrees >= 0 && degrees < 360 && degrees % 90 == 0 ? degrees / 90 : -1;
     NSImage *check = [[NSImage imageWithSystemSymbolName:@"checkmark" accessibilityDescription:nil]

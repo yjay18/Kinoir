@@ -3,6 +3,7 @@
    throws, and the caller falls back to IINA and then the in-app player. */
 const fs = require('fs');
 const path = require('path');
+const { SubtitleTiming } = require('./subtitle-timing');
 const { isDrivePath } = require('./drive');
 const { PLAYBACK_STALL_MS } = require('../js/watchpos.js');
 
@@ -67,6 +68,7 @@ function destroy() {
 // Uncover the renderer while the next file is checked, including slow cloud folders.
 function prepareReplacement() {
   if (!session) return;
+  session.sync.close();
   clearTimeout(session.bufferTimer);
   if (!session.loaded) { stop(false); return; }
   session.replacing = true;
@@ -127,13 +129,15 @@ function leaveNativeFullScreen(win) {
 }
 
 // Returns false if superseded or stopped while waiting for teardown/fullscreen.
-async function play(win, file, { title = '', start = 0, pip = false, hasNext = false, requestId, episode = '', series } = {}, packsRoot, onEvent) {
+async function play(win, file, { title = '', start = 0, pip = false, hasNext = false, requestId, episode = '', series, autoSync = false } = {}, packsRoot, onEvent) {
   if (process.platform !== 'darwin' || !load()) throw new Error('embedded player is not built');
   const libs = libPaths(packsRoot);
   if (!libs.length) throw new Error('mpv is not installed');
   const previous = session;
+  previous?.sync.close();
   clearTimeout(previous?.bufferTimer);
-  const current = { win, onEvent, requestId, id: ++loadId, pip: Boolean(previous?.pip),
+  const sync = new SubtitleTiming(file, args => addon.command(args), autoSync);
+  const current = { win, sync, onEvent, requestId, id: ++loadId, pip: Boolean(previous?.pip),
     loaded: false, paused: true, ended: false };
   session = current;
   preventSleep(false);
@@ -162,6 +166,16 @@ async function play(win, file, { title = '', start = 0, pip = false, hasNext = f
         } else if (current.stalled) updateBuffering(current);
       } else if (type === 'file-loaded') {
         current.loaded = true;
+      } else if (type === 'track-list') {
+        sync.select(JSON.parse(value));
+      } else if (type === 'sub-speed' || type === 'sub-delay' || type === 'audio-delay') {
+        sync.observe(type, value);
+      } else if (type === 'message' && value === 'sub-sync') {
+        sync.start();
+      } else if (type === 'message' && value === 'sub-undo') {
+        sync.undo();
+      } else if (type === 'message' && value === 'sub-reset') {
+        sync.reset();
       } else if (type === 'paused-for-cache') {
         current.buffering = value;
         updateBuffering(current);
@@ -177,6 +191,7 @@ async function play(win, file, { title = '', start = 0, pip = false, hasNext = f
         if (current.loaded) emit({ type, value });
       } else if (type === 'eof-reached') {
         if (value && current.loaded && !current.ended) {
+          sync.cancel();
           current.ended = true;
           clearTimeout(current.bufferTimer);
           preventSleep(false);
@@ -198,12 +213,14 @@ async function play(win, file, { title = '', start = 0, pip = false, hasNext = f
         }
       } else if (type === 'message') emit({ type: value });
       else if (type === 'error' && !current.ended) {
+        sync.cancel();
         current.ended = true;
         clearTimeout(current.bufferTimer);
         preventSleep(false);
         emit({ type });
       }
       else if (type === 'shutdown') {
+        sync.cancel();
         clearTimeout(current.bufferTimer);
         session = null;
         destroy();
@@ -241,6 +258,7 @@ function leaveFullScreen(win = restoreWindowed) {
 }
 
 function hide() {
+  session?.sync.close();
   clearTimeout(session?.bufferTimer);
   if (addon && session) addon.hide();
   preventSleep(false);
@@ -248,6 +266,7 @@ function hide() {
 }
 
 function stop(restore = true) {
+  session?.sync.close();
   clearTimeout(session?.bufferTimer);
   session = null;
   if (restore) leaveFullScreen();
@@ -265,6 +284,10 @@ const command = args => {
   else addon.command(args.map(String));
 };
 
-function addSubtitle(file) { if (session) addon.command(['sub-add', file, 'select']); }
+function isPlaying(file, requestId) {
+  return Boolean(session && !session.replacing && !session.ended && session.requestId === requestId && session.sync.file === file);
+}
 
-module.exports = { play, prepareReplacement, stop, hide, quote, loadOptions, setPip, togglePip: () => setPip(!session?.pip), setRight, addSubtitle, command, isOpen: () => Boolean(session) };
+function addSubtitle(file, autoSync) { session?.sync.add(file, autoSync); }
+
+module.exports = { play, prepareReplacement, stop, hide, quote, loadOptions, setPip, togglePip: () => setPip(!session?.pip), setRight, isPlaying, addSubtitle, command, isOpen: () => Boolean(session) };
