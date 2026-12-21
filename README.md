@@ -17,7 +17,8 @@ release binaries are not stored in the Pages site.
 ## Highlights
 
 - Movies and episodic shows with poster art, metadata, search, and themes.
-- Native playback through an installed copy of IINA, with in-app HLS fallback.
+- Featured titles rotate on Home while keeping your place in the library.
+- Embedded mpv playback when built, with external IINA and in-app HLS fallbacks.
 - Persistent hover previews that survive removal of the source media file.
 - Download and unavailable-file badges based on current filesystem checks.
 - Offline semantic search through a bundled MiniLM model.
@@ -52,11 +53,76 @@ Kinoir detects installed copies and keeps them outside the core package:
 - **Ollama** — local AI Concierge. Kinoir starts an installed service when
   needed; model downloads begin only after explicit confirmation in Settings.
 - **IINA** — native playback for MKV and other formats.
+- **libmpv** — embedded playback with Kinoir's native controls. Source builds
+  need the native module compiled as described below; installing IINA alone
+  does not enable the embedded player.
 - **Whisper.cpp** — local subtitle transcription. A compatible model may be
   downloaded on first use.
 
-The app remains usable when any or all of these components are absent. Open
-Settings → Optional components to see exact status and setup links.
+The app remains usable when these components are absent. Settings → Optional
+components reports Ollama, IINA and Whisper status; embedded libmpv setup is
+currently a development step.
+
+### Embedded player setup (macOS)
+
+Install the Xcode command line tools, a Node installation with headers, and
+Homebrew mpv, then compile the module for the architecture running Electron:
+
+```sh
+brew install mpv
+npm run build:mpv-embed
+npm start
+```
+
+The module loads libmpv from Homebrew or a managed `mpv/current/lib` pack.
+Kinoir’s embedded player uses libmpv and native AppKit controls. Rebuild the
+module after editing the player sources in `native/`. Each target architecture
+needs a matching module and an available libmpv installation or managed pack.
+
+Move the pointer to reveal the timeline and playback controls. Series playback
+shows the series title above the season, episode number and episode title.
+**Next** advances the playing series, including while browsing the library in PiP.
+Open the list beside the title to choose a playable episode by season or return
+to the previous available episode. The same menu lists chapters when the file
+contains them. Page Up and Page Down jump to the previous or next chapter.
+Chapter marks appear under the timeline. Hover over it to see the time and
+chapter at the pointer while playback continues.
+At the end of an episode, **Settings → Play the next episode** controls the
+Up Next countdown. Choose 5, 8 (default), or 15 seconds, or choose **Only when
+I choose Play now**. Cancel returns to the episode details. In PiP, the prompt
+appears in the library and Play now keeps the next episode floating.
+
+If a local file takes 12 seconds to open or playback spends 12 seconds buffering,
+Kinoir offers **Retry**, **Open in another player**, and **Back** (Dismiss in PiP).
+You can leave the prompt open while the file loads. Playback resumes automatically
+when data arrives. Retry starts the same file at its last reported position.
+
+Open the gear to adjust playback. Escape closes settings first.
+
+- **Video** has clockwise rotation (0°, 90°, 180°, 270°), fit or fill,
+  independent horizontal and vertical flips, and playback speed. Rotation,
+  picture size and flips are saved for the display named in the panel. Moving
+  the video or PiP window to another display restores that display’s settings.
+  On upgrade, the first display used inherits the previous rotation. Other
+  displays start at 0°, Fit, with both flips off. Choose 0° to use the file’s
+  own orientation.
+- **Audio** selects a track and an output device, including HDMI or Bluetooth
+  outputs that mpv reports. **System default** follows the Mac’s output.
+  Adjust **Audio delay** in 50 ms steps to line up sound with a projector.
+  Positive values play the sound later. **Reset** returns the delay to zero.
+- **Subtitles** selects a track or turns captions off, adjusts text size and
+  delay, and opens online search. Positive delay shows subtitles later.
+
+Playback uses simple fullscreen on the current display. `F` or double-click
+toggles fullscreen, `P` toggles PiP, `N` advances to the next episode, and
+`Shift+S` opens subtitle search. Display sleep is prevented during playback
+and allowed again on pause, EOF or close.
+
+While Kinoir is the active media app, the Mac’s media keys, AirPods and
+**Control Center → Now Playing** can control play/pause and advance to the next
+available episode. This works in the embedded player and its floating PiP window.
+Now Playing shows the title, episode and playback position. Closing the player or
+reaching the end of playback clears the session.
 
 ## Library data
 
@@ -97,9 +163,26 @@ not direct exposure to the internet.
 ```sh
 npm run check
 npm test
+npm run build:mpv-embed
+npm run test:mpv-embed # macOS GUI smoke test; requires ffmpeg on PATH (or FFMPEG_PATH)
+npm run test:mpv-embed -- --check-ui  # AppKit controls and rendered pixels, macOS 14.4+
+npm run test:player-flow # slow open, damaged file, Retry, manual and timed Up Next
+npm run test:player-flow -- --check-ui  # native episode picker and Now Playing commands in PiP
 npm run dist           # unsigned local arm64 .app directory
 npm run dist:release   # arm64 + x64 DMG/ZIP release artifacts
 ```
+
+The native smoke test opens a disposable Electron window and generates its own
+clips and temporary app data. It checks episode replacement, fullscreen, PiP,
+pause/resume, EOF and teardown without loading your library. The optional UI
+check uses a chaptered four-corner chart to verify rotations, flips, seek previews,
+chapter jumps and audio output and delay. It checks episode switches with AppKit’s
+Prefer Tabs set to Always in the test process and samples the video after each switch. With
+two displays connected, it also moves the video and PiP window between them
+and checks the restored picture settings. Keep
+the test window on the active Space for the compositor checks. To run against a
+local build, set `KINOIR_SMOKE_APP` to its .app path. Set `KINOIR_SMOKE_CAPTURES`
+to a directory to save test-window images.
 
 Release builds automatically use an available Apple signing identity. Public
 distribution still requires the maintainer's Developer ID certificate and Apple

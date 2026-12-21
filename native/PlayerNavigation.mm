@@ -1,0 +1,88 @@
+#import "PlayerNavigation.h"
+
+NSString *KinoirChapterTitle(NSDictionary *chapter, NSUInteger index) {
+  NSString *title = chapter[@"title"];
+  return title.length ? title : [NSString stringWithFormat:@"Chapter %lu", (unsigned long)index + 1];
+}
+
+@implementation KinoirTimeline {
+  NSTrackingArea *_tracking;
+}
+- (void)updateTrackingAreas {
+  [super updateTrackingAreas];
+  if (_tracking) [self removeTrackingArea:_tracking];
+  _tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingInVisibleRect |
+    NSTrackingActiveAlways | NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved owner:self userInfo:nil];
+  [self addTrackingArea:_tracking];
+}
+- (void)mouseEntered:(NSEvent *)event { if (self.hover) self.hover(event); }
+- (void)mouseMoved:(NSEvent *)event { if (self.hover) self.hover(event); }
+- (void)mouseExited:(NSEvent *)event { if (self.hover) self.hover(nil); }
+
+- (NSRect)travel {
+  NSSliderCell *cell = (NSSliderCell *)self.cell;
+  NSRect bar = [cell barRectFlipped:self.isFlipped];
+  CGFloat inset = NSWidth([cell knobRectFlipped:self.isFlipped]) / 2;
+  return NSMakeRect(NSMinX(bar) + inset, NSMinY(bar), MAX(1, NSWidth(bar) - 2 * inset), NSHeight(bar));
+}
+
+- (double)timeAtX:(CGFloat)x {
+  NSRect travel = self.travel;
+  return self.maxValue * MAX(0, MIN(1, (x - NSMinX(travel)) / NSWidth(travel)));
+}
+
+- (void)drawRect:(NSRect)dirty {
+  [super drawRect:dirty];
+  if (!self.chapters.count || self.maxValue <= 0) return;
+  NSRect travel = self.travel;
+  CGFloat y = self.isFlipped ? NSMaxY(travel) + 1 : NSMinY(travel) - 5;
+  [[NSColor colorWithWhite:1 alpha:0.78] setFill];
+  for (NSDictionary *chapter in self.chapters) {
+    double t = [chapter[@"time"] doubleValue];
+    if (t <= 0 || t >= self.maxValue) continue;
+    NSRectFill(NSMakeRect(round(NSMinX(travel) + NSWidth(travel) * t / self.maxValue), y, 2, 4));
+  }
+}
+@end
+
+static NSMenuItem *choice(NSMenu *menu, NSString *title, NSArray *payload, id target, SEL action) {
+  NSMenuItem *item = [menu addItemWithTitle:title action:action keyEquivalent:@""];
+  item.target = target;
+  item.representedObject = payload;
+  return item;
+}
+
+void KinoirFillNavigation(NSMenu *menu, NSDictionary *series, NSArray *chapters, NSInteger currentChapter,
+                          uint64_t loadID, id target, SEL action) {
+  while (menu.numberOfItems > 1) [menu removeItemAtIndex:menu.numberOfItems - 1];
+  menu.autoenablesItems = NO;
+  NSArray *seasons = series[@"seasons"];
+  NSInteger s = [series[@"s"] integerValue], e = [series[@"e"] integerValue];
+  if (seasons.count) {
+    NSMenuItem *previous = choice(menu, @"Previous episode", nil, target, action);
+    for (NSUInteger si = 0; si < seasons.count; ++si) {
+      NSDictionary *season = seasons[si];
+      NSMenu *episodes = [[NSMenu alloc] initWithTitle:season[@"name"]];
+      episodes.autoenablesItems = NO;
+      NSArray *titles = season[@"episodes"];
+      for (NSUInteger ei = 0; ei < titles.count; ++ei) {
+        if (![titles[ei] isKindOfClass:NSString.class]) continue;
+        NSArray *payload = @[@(loadID), @(si), @(ei)];
+        NSMenuItem *item = choice(episodes, titles[ei], payload, target, action);
+        if ((NSInteger)si == s && (NSInteger)ei == e) item.state = NSControlStateValueOn;
+        if ((NSInteger)si < s || ((NSInteger)si == s && (NSInteger)ei < e)) previous.representedObject = payload;
+      }
+      if (episodes.numberOfItems) [menu addItemWithTitle:episodes.title action:nil keyEquivalent:@""].submenu = episodes;
+    }
+    previous.enabled = previous.representedObject != nil;
+  }
+  if (chapters.count) {
+    NSMenu *list = [[NSMenu alloc] initWithTitle:@"Chapters"];
+    if (seasons.count) [menu addItem:NSMenuItem.separatorItem];
+    for (NSUInteger i = 0; i < chapters.count; ++i) {
+      NSMenuItem *item = choice(list, KinoirChapterTitle(chapters[i], i), @[@(loadID), @(i)], target, action);
+      if ((NSInteger)i == currentChapter) item.state = NSControlStateValueOn;
+    }
+    [menu addItemWithTitle:list.title action:nil keyEquivalent:@""].submenu = list;
+  }
+}

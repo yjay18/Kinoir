@@ -1,0 +1,59 @@
+/* Detail-page episodes: season tabs, availability, watched ticks. */
+.season-tabs { display: flex; align-items: center; gap: 6px; overflow-x: auto;
+  padding: 4px; margin: 0 0 18px; scrollbar-width: thin; }
+.season-tab, .season-mark { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px;
+  font: inherit; font-size: 0.82rem; color: var(--text-dim); cursor: pointer;
+  background: transparent; border: 1px solid transparent; border-radius: 10px;
+  padding: 7px 11px; white-space: nowrap;
+  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out); }
+.season-tab:hover, .season-mark:hover { background: var(--control-hover); color: var(--text); }
+.season-tab.active { color: var(--text); background: var(--control-bg); border-color: var(--stroke-bright); }
+.season-tab.is-empty { color: var(--text-dim); opacity: 0.65; }
+.season-tab.is-empty.active { opacity: 1; border-color: var(--accent); }
+.season-count { font-size: 0.7rem; color: var(--text-dim); }
+.season-count:empty { display: none; }
+.season-mark { font-size: 0.75rem; margin-left: auto; }
+.season-mark.on { color: var(--success); }
+.season-tab:focus-visible, .season-mark:focus-visible { outline: 2px solid var(--stroke-bright); outline-offset: 1px; }
+.season-heading { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+.season-heading .season-title { margin-bottom: 0; }
+
+.ep-row { display: flex; align-items: flex-start; background: var(--glass);
+  border: 1px solid var(--stroke); border-radius: 18px;
+  transition: background var(--dur-med) var(--ease-out), border-color var(--dur-fast) var(--ease-out); }
+.ep-row:hover, .ep-row:focus-within { background: var(--glass-strong); }
+.ep-row:has(.ep-btn:focus-visible) { border-color: var(--stroke-bright); }
+.ep-row .ep-btn { flex: 1; min-width: 0; background: transparent; border: 0;
+  padding-right: 12px; }
+.ep-row .ep-btn:hover { background: transparent; }
+.ep-row .ep-btn:focus-visible { transform: none; box-shadow: inset 0 0 0 2px var(--stroke-bright); }
+.ep-row.is-watched .ep-title { color: color-mix(in srgb, var(--text) 80%, transparent); }
+.ep-row.is-missing .ep-title, .ep-row.is-missing .ep-num { color: var(--text-dim); }
+.ep-row.is-missing .ep-num { opacity: 0.65; }
+.ep-row.is-missing .ep-btn { opacity: 0.6; }
+.ep-row.is-missing .ep-btn:is(:hover, :focus-visible) { opacity: 0.85; }
+.ep-row .ep-missing, .ep-row .ep-btn:hover .ep-missing,
+.ep-row .ep-btn:focus-visible .ep-missing { color: var(--text-dim); font-size: 0.78rem; }
+.hero-mark.ep-mark { position: static; flex: 0 0 auto; width: 28px; height: 28px;
+  margin: 16px 20px 16px 0; opacity: 0; pointer-events: none;
+  box-shadow: inset 0 1px 0 var(--inset-highlight);
+  transition: opacity var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out); }
+.hero-mark.ep-mark svg { width: 15px; height: 15px; }
+.ep-row:hover .ep-mark, .ep-row:focus-within .ep-mark, .hero-mark.ep-mark.on {
+  opacity: 1; pointer-events: auto; }
+.hero-mark.ep-mark.on { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25); }
+
+@media (hover: none) { .hero-mark.ep-mark { opacity: 1; pointer-events: auto; } }
+@media (max-width: 600px) {
+  .ep-row .ep-btn { gap: 10px; padding-left: 14px; }
+  .hero-mark.ep-mark { margin-right: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .season-tab, .season-mark, .ep-row, .hero-mark.ep-mark { transition: none; }
+  .hero-mark.ep-mark:hover { transform: none; }
+}
+body.reduce-effects .season-tab, body.reduce-effects .season-mark,
+body.reduce-effects .ep-row, body.reduce-effects .hero-mark.ep-mark { transition: none; }
+body.reduce-effects .hero-mark.ep-mark:hover { transform: none; }

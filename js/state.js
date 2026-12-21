@@ -19,6 +19,9 @@ export const store = {
 
 /* All mutable state that crosses module boundaries lives on this object, so
    modules can reassign properties (imported bindings can't be reassigned). */
+export const UP_NEXT_DELAYS = [0, 5, 8, 15];
+const DEFAULT_UP_NEXT_DELAY = 8;
+
 export const state = {
   library: store.get('library', []),
   watchLog: store.get('watchLog', []),          // [{itemId, s, e, ts}]
@@ -32,9 +35,11 @@ export const state = {
       groupByGenre: true,
       groundToLibrary: true,
       alwaysPip: false,
+      upNextSeconds: DEFAULT_UP_NEXT_DELAY,
       reduceEffects: false,
       theme: 'graphite',
-      mediaRoots: []
+      mediaRoots: [],
+      spoilerMode: 'strict'
     },
     store.get('settings', {})),
   view: { name: 'home' },
@@ -47,6 +52,7 @@ if (!state.settings.model || String(state.settings.model).includes('MLC'))
   state.settings.model = 'llama3.2';
 state.settings.groundToLibrary = true;            // legacy flag; top scope controls outside suggestions
 state.settings.allowOutsideSuggestions = Boolean(state.settings.allowOutsideSuggestions);
+if (!UP_NEXT_DELAYS.includes(state.settings.upNextSeconds)) state.settings.upNextSeconds = DEFAULT_UP_NEXT_DELAY;
 state.settings.useBraveSearch = Boolean(state.settings.useBraveSearch &&
   (state.settings.braveKeyConfigured || state.settings.braveKey));
 state.settings.theme = ['aurora', 'ember', 'ocean', 'graphite', 'daylight', 'system']
@@ -91,13 +97,24 @@ async function saveLibraryToDisk() {
   }
 }
 
-export function saveLibrary() {
-  store.set('library', state.library);
-  state.conciergeContext = null;                  // invalidate cached Concierge snapshot
-  if (isAirClient) return;                        // Air viewers never write the Mac's disk
+// Both writes serialise the whole library, so bursts of edits (episode ticks,
+// chat actions, background metadata) share one write after they settle.
+function flushLibrary() {
   clearTimeout(diskSaveTimer);
-  diskSaveTimer = setTimeout(saveLibraryToDisk, 300);
+  diskSaveTimer = null;
+  store.set('library', state.library);
+  if (!isAirClient) void saveLibraryToDisk();     // Air viewers never write the Mac's disk
 }
+
+export function saveLibrary() {
+  state.conciergeContext = null;                  // invalidate cached Concierge snapshot
+  clearTimeout(diskSaveTimer);
+  diskSaveTimer = setTimeout(flushLibrary, 300);
+}
+
+// Never lose a pending edit on close/reload: localStorage is written synchronously
+// here, and boot re-saves it to library.json.
+addEventListener('pagehide', () => { if (diskSaveTimer) store.set('library', state.library); });
 
 export const saveSettings = () => store.set('settings', state.settings);
 

@@ -119,10 +119,10 @@ export async function loadPreviewManifest() {
 
 export const previewUrl = id => `/library/${files.get(id) || `previews/${encodeURIComponent(id)}.mp4`}`;
 
-function hasLocalSource(item) {
-  return !!(item.localPath ||
-    (item.seasons || []).some(s => (s.episodes || []).some(ep => ep.localPath)));
-}
+// The file the server builds a teaser from (see firstLocalFile in server.js).
+const firstLocalPath = item => item.localPath ||
+  (item.seasons || []).flatMap(s => s.episodes || []).find(ep => ep.localPath)?.localPath || '';
+const hasLocalSource = item => Boolean(firstLocalPath(item));
 
 export function invalidatePreview(id) {
   ready.delete(id);
@@ -131,7 +131,7 @@ export function invalidatePreview(id) {
   failureMessages.delete(id);
 }
 
-async function ensureOne(item) {
+async function ensureOne(item, allowCloud) {
   if (ready.has(item.id)) return true;
   const retryAt = failed.get(item.id);
   if (retryAt && retryAt > Date.now()) return false;
@@ -144,10 +144,12 @@ async function ensureOne(item) {
     }
     const r = await fetch('/api/preview/build', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: item.id })
+      body: JSON.stringify({ id: item.id, allowCloud })
     });
     const d = await r.json().catch(() => ({}));
     if (r.ok && d.ok) { ready.add(item.id); failureMessages.delete(item.id); return true; }
+    // Online-only Drive file: not a failure, just not fetched in the background.
+    if (d.online) { failureMessages.set(item.id, d.error); return false; }
     failureMessages.set(item.id, d.error || 'preview could not be generated');
   } catch (err) { failureMessages.set(item.id, String(err.message || err)); }
   // Sources may be saving, mounting, or temporarily unavailable. Retry on the
@@ -156,13 +158,13 @@ async function ensureOne(item) {
   return false;
 }
 
-export function ensurePreview(item) {
+export function ensurePreview(item, allowCloud = false) {
   if (!item?.id) return Promise.resolve(false);
   if (ready.has(item.id)) return Promise.resolve(true);
   if (!hasLocalSource(item)) return Promise.resolve(false);
   if (inflight.has(item.id)) return inflight.get(item.id);
   queuedBuilds++;
-  const tracked = buildTail.then(() => ensureOne(item)).finally(() => {
+  const tracked = buildTail.then(() => ensureOne(item, allowCloud)).finally(() => {
     queuedBuilds--;
     inflight.delete(item.id);
   });
@@ -180,7 +182,7 @@ export function requestPreview(item, { opportunistic = false } = {}) {
   if (opportunistic && queuedBuilds > 0) return Promise.resolve(false);
   const jobKey = `request:${item.id}`;
   beginProgress(jobKey, 1, item.title);
-  return ensurePreview(item).then(ok => {
+  return ensurePreview(item, !opportunistic).then(ok => {
     if (!ok) { finishProgress(jobKey); return false; }
     updateProgress(jobKey, { completed: 1, active: false, title: item.title });
     setTimeout(() => finishProgress(jobKey), 500);
@@ -201,9 +203,10 @@ export async function startPreviewWorker() {
   for (const item of state.library) {
     if (!seen.has(item.id)) { seen.add(item.id); ordered.push(item); }
   }
-  const candidates = ordered
-    .filter(item => hasLocalSource(item) && !ready.has(item.id))
-    .slice(0, 3);
+  const local = ordered.filter(item => hasLocalSource(item) && !ready.has(item.id));
+  // Skip online-only Google Drive files: a teaser would pull them over the network.
+  const states = await window.kinoir?.driveState?.(local.map(firstLocalPath)).catch(() => null) || {};
+  const candidates = local.filter(item => states[firstLocalPath(item)] !== 'online').slice(0, 3);
   if (candidates.length && !await previewServiceReady()) return;
   for (const item of candidates) {
     const jobKey = `startup:${item.id}`;

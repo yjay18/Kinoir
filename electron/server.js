@@ -12,6 +12,9 @@ const media = require('./media');
 const scanner = require('./scanner');
 const previews = require('./previews');
 const subtitles = require('./subtitles');
+const ai = require('./ai');
+const { transcribe, MAX_BYTES: MAX_VOICE_BYTES } = require('./transcribe');
+const drive = require('./drive');
 
 const MEDIA_MIME = {
   '.m3u8': 'application/vnd.apple.mpegurl',
@@ -24,6 +27,7 @@ const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
+  '.wasm': 'application/wasm',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
@@ -41,8 +45,8 @@ const MIME = {
 const STATIC_PREFIXES = ['/css/', '/js/', '/models/'];
 const REMOTE_POST_ROUTES = new Set(['/api/concierge']);
 const SECURITY_HEADERS = {
-  'Content-Security-Policy': "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; media-src 'self' blob: https: http:; frame-src https://drive.google.com https://docs.google.com; connect-src 'self' https://api.tvmaze.com https://en.wikipedia.org https://api.search.brave.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; media-src 'self' blob: https: http:; frame-src https://drive.google.com https://docs.google.com; connect-src 'self' https://api.tvmaze.com https://en.wikipedia.org https://api.search.brave.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+  'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()',
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY'
@@ -67,7 +71,10 @@ function isLocalRequest(req) {
 function parseCookies(header = '') {
   return Object.fromEntries(String(header).split(';').map(part => {
     const at = part.indexOf('=');
-    return at < 0 ? ['', ''] : [part.slice(0, at).trim(), decodeURIComponent(part.slice(at + 1).trim())];
+    if (at < 0) return ['', ''];
+    const raw = part.slice(at + 1).trim();
+    try { return [part.slice(0, at).trim(), decodeURIComponent(raw)]; }
+    catch { return [part.slice(0, at).trim(), raw]; }
   }).filter(([key]) => key));
 }
 
@@ -177,6 +184,79 @@ async function ollamaConcierge(res, body) {
   res.end();
 }
 
+/* POST /api/concierge on a cloud provider: same request shape as Ollama, and the
+   reply is re-emitted as Ollama-style NDJSON so every caller works unchanged. */
+async function cloudConcierge(res, body, chosen) {
+  let payload;
+  try { payload = JSON.parse(body || '{}'); }
+  catch { return send(res, 400, JSON.stringify({ error: 'bad JSON' }), { 'Content-Type': 'application/json' }); }
+  const ac = new AbortController();
+  res.on('close', () => ac.abort());
+  const line = obj => res.write(JSON.stringify(obj) + '\n');
+  let started = false;
+  try {
+    for await (const delta of ai.streamChat({
+      ...chosen,
+      messages: Array.isArray(payload.messages) ? payload.messages : [],
+      format: payload.format,
+      // JSON and low-temperature jobs (tags, title fixes) are quick lookups
+      effort: payload.format || payload.temperature === 0 ? 'low' : 'medium',
+      signal: ac.signal
+    })) {
+      if (!started) {
+        res.writeHead(200, { 'Cache-Control': 'no-store', 'Content-Type': 'application/x-ndjson; charset=utf-8' });
+        started = true;
+      }
+      line({ message: { role: 'assistant', content: delta }, done: false });
+    }
+    if (!started) res.writeHead(200, { 'Cache-Control': 'no-store', 'Content-Type': 'application/x-ndjson; charset=utf-8' });
+    line({ message: { role: 'assistant', content: '' }, done: true });
+    res.end();
+  } catch (e) {
+    const error = `${chosen.provider} error: ${String(e.message || e).slice(0, 300)}`;
+    if (!started) return send(res, 502, JSON.stringify({ error }), { 'Content-Type': 'application/json' });
+    line({ error, done: true });
+    res.end();
+  }
+}
+
+/* POST /api/ai/scores { title, year, type } — Rotten Tomatoes scores found by the
+   provider's web search; null when nothing grounded was found. */
+async function handleScores(res, body, chosen) {
+  const json = (status, obj) => send(res, status, JSON.stringify(obj), { 'Content-Type': 'application/json' });
+  if (!chosen || chosen.provider === 'ollama')
+    return json(501, { ok: false, error: 'Scores need an Anthropic or OpenAI key in Settings' });
+  let item;
+  try { item = JSON.parse(body || '{}'); } catch { return json(400, { ok: false, error: 'bad JSON' }); }
+  const title = String(item.title || '').trim().slice(0, 200);
+  if (!title) return json(400, { ok: false, error: 'title required' });
+  try {
+    const scores = await ai.audienceScores({ ...chosen, title,
+      year: String(item.year || '').slice(0, 4), type: item.type === 'show' ? 'show' : 'movie' });
+    json(200, { ok: true, scores });
+  } catch (e) {
+    json(502, { ok: false, error: String(e.message || e).slice(0, 300) });
+  }
+}
+
+const libraryCache = new Map();   // targetPath -> { mtimeMs, size, library }
+
+async function readLibrary(rootDir) {
+  const target = path.join(rootDir, 'library', 'library.json');
+  try {
+    const st = await fsp.stat(target);
+    const cached = libraryCache.get(target);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.library;
+    const parsed = JSON.parse(await fsp.readFile(target, 'utf8'));
+    const library = Array.isArray(parsed?.library) ? parsed.library : [];
+    libraryCache.set(target, { mtimeMs: st.mtimeMs, size: st.size, library });
+    return library;
+  } catch {
+    libraryCache.delete(target);
+    return [];
+  }
+}
+
 /* Atomic write of library/library.json — identical semantics to server.py:
    write a temp file on the same filesystem, then rename over the target. */
 async function saveLibrary(rootDir, payload) {
@@ -189,11 +269,51 @@ async function saveLibrary(rootDir, payload) {
   const data = JSON.stringify({ library }, null, 2) + '\n';
   await fsp.writeFile(tmp, data, 'utf8');
   await fsp.rename(tmp, target);
+  try {
+    const st = await fsp.stat(target);
+    libraryCache.set(target, { mtimeMs: st.mtimeMs, size: st.size, library });
+  } catch { libraryCache.delete(target); }
   return path.relative(rootDir, target);
 }
 
+function streamFile(req, res, filePath, stat, contentType, extraHeaders = {}) {
+  const baseHeaders = {
+    ...extraHeaders,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'no-store',
+    'Content-Type': contentType
+  };
+  const range = req.headers?.range;
+  if (range && stat.size > 0) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+    if (!m || (!m[1] && !m[2])) {
+      res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${stat.size}` });
+      return res.end();
+    }
+    const start = m[1] ? Number(m[1]) : Math.max(0, stat.size - Number(m[2]));
+    const end = m[1] && m[2] ? Math.min(stat.size - 1, Number(m[2])) : stat.size - 1;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= stat.size) {
+      res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${stat.size}` });
+      return res.end();
+    }
+    res.writeHead(206, {
+      ...baseHeaders,
+      'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+      'Content-Length': end - start + 1
+    });
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(filePath, { start, end }).pipe(res);
+    return;
+  }
+  res.writeHead(200, { ...baseHeaders, 'Content-Length': stat.size });
+  if (req.method === 'HEAD') return res.end();
+  fs.createReadStream(filePath).pipe(res);
+}
+
 function serveStatic(staticRoot, dataRoot, req, res, remote = false) {
-  let urlPath = decodeURIComponent(req.url.split('?')[0]);
+  let urlPath;
+  try { urlPath = decodeURIComponent(req.url.split('?')[0]); }
+  catch { return send(res, 400, 'Bad request'); }
   if (urlPath === '/' || urlPath === '') urlPath = '/index.html';
   const allowed = urlPath === '/index.html' || urlPath.startsWith('/library/') ||
     STATIC_PREFIXES.some(prefix => urlPath.startsWith(prefix));
@@ -214,36 +334,32 @@ function serveStatic(staticRoot, dataRoot, req, res, remote = false) {
       } catch { return send(res, 500, JSON.stringify({ error: 'Could not read library' }),
         { 'Content-Type': 'application/json; charset=utf-8' }); }
     }
-    res.writeHead(200, {
-      ...SECURITY_HEADERS,
-      'Cache-Control': 'no-store',
-      'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
-      'Content-Length': stat.size
-    });
-    if (req.method === 'HEAD') return res.end();
-    fs.createReadStream(filePath).pipe(res);
+    streamFile(
+      req,
+      res,
+      filePath,
+      stat,
+      MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
+      SECURITY_HEADERS
+    );
   });
 }
 
 /* Collect every local file path already linked in the saved library. */
 async function knownLocalPaths(rootDir) {
   const set = new Set();
-  try {
-    const lib = JSON.parse(await fsp.readFile(path.join(rootDir, 'library', 'library.json'), 'utf8')).library || [];
-    for (const item of lib) {
-      if (item.localPath) set.add(item.localPath);
-      for (const s of item.seasons || [])
-        for (const ep of s.episodes || []) if (ep.localPath) set.add(ep.localPath);
-    }
-  } catch { /* no library yet */ }
+  const lib = await readLibrary(rootDir);
+  for (const item of lib) {
+    if (item.localPath) set.add(item.localPath);
+    for (const s of item.seasons || [])
+      for (const ep of s.episodes || []) if (ep.localPath) set.add(ep.localPath);
+  }
   return set;
 }
 
 async function localAvailability(rootDir) {
-  let library;
-  try {
-    library = JSON.parse(await fsp.readFile(path.join(rootDir, 'library', 'library.json'), 'utf8')).library || [];
-  } catch { return { ids: [], missingIds: [], availableKeys: [], missingKeys: [] }; }
+  const library = await readLibrary(rootDir);
+  if (!library.length) return { ids: [], missingIds: [], availableKeys: [], missingKeys: [] };
   const results = await Promise.all(library.map(async item => {
     const id = String(item.id || '');
     const candidates = item.type === 'movie'
@@ -252,15 +368,15 @@ async function localAvailability(rootDir) {
         (season.episodes || []).map((episode, ei) =>
           ({ file: episode.localPath, key: `${id}/${si}/${ei}` })));
     const linked = candidates.filter(candidate => candidate.file);
-    const availableKeys = [];
-    for (const candidate of linked) {
+    const availableKeys = (await Promise.all(linked.map(async candidate => {
       try {
         const stat = await fsp.stat(candidate.file);
-        if (stat.isFile() && stat.size > 0) availableKeys.push(candidate.key);
-      } catch { /* moved, removed, or currently unavailable */ }
-    }
+        return stat.isFile() && stat.size > 0 ? candidate.key : null;
+      } catch { return null; }
+    }))).filter(Boolean);
+    const availableSet = new Set(availableKeys);
     return { id, available: availableKeys.length, linked: linked.length, availableKeys,
-      missingKeys: linked.filter(candidate => !availableKeys.includes(candidate.key))
+      missingKeys: linked.filter(candidate => !availableSet.has(candidate.key))
         .map(candidate => candidate.key) };
   }));
   const valid = results.filter(entry => /^[\w-]+$/.test(entry.id));
@@ -289,17 +405,14 @@ async function handleScan(rootDir, res, body) {
 /* First local file for an item: the movie's own file, else the first episode
    that has one (context.md: teasers use the first episode of a series). */
 async function firstLocalFile(rootDir, id) {
-  let lib;
-  try {
-    lib = JSON.parse(await fsp.readFile(path.join(rootDir, 'library', 'library.json'), 'utf8')).library || [];
-  } catch { return null; }
+  const lib = await readLibrary(rootDir);
   const item = lib.find(i => i.id === id);
   if (!item) return null;
   const candidates = [item.localPath,
     ...(item.seasons || []).flatMap(s => (s.episodes || []).map(ep => ep.localPath))];
   for (const p of candidates) {
     if (!p) continue;
-    try { if (fs.statSync(p).isFile()) return p; } catch { /* moved/unmounted */ }
+    try { if ((await fsp.stat(p)).isFile()) return p; } catch { /* moved/unmounted */ }
   }
   return null;
 }
@@ -307,37 +420,35 @@ async function firstLocalFile(rootDir, id) {
 /* Resolve a playable local path from the SAVED library (never from the URL) —
    the path comes from library.json, which the user populated via the picker/scanner. */
 async function resolveLocalPath(rootDir, id, s, e) {
-  let raw;
-  try { raw = await fsp.readFile(path.join(rootDir, 'library', 'library.json'), 'utf8'); }
-  catch { return null; }
-  let lib;
-  try { lib = JSON.parse(raw).library; } catch { return null; }
-  const item = (lib || []).find(i => i.id === id);
+  const lib = await readLibrary(rootDir);
+  const item = lib.find(i => i.id === id);
   if (!item) return null;
   const p = item.type === 'movie'
     ? item.localPath
     : item.seasons?.[s]?.episodes?.[e]?.localPath;
   if (!p) return null;
-  try { if (!fs.statSync(p).isFile()) return null; } catch { return null; }
+  try { if (!(await fsp.stat(p)).isFile()) return null; } catch { return null; }
   return p;
 }
 
-function serveSessionFile(sess, name, res) {
+function serveSessionFile(sess, name, req, res) {
   const file = path.join(sess.dir, path.basename(name));   // basename blocks traversal
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) return send(res, 404, 'Not found');
-    res.writeHead(200, {
-      'Cache-Control': 'no-store',
-      'Content-Type': MEDIA_MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
-      'Content-Length': st.size
-    });
-    fs.createReadStream(file).pipe(res);
+    streamFile(req, res, file, st, MEDIA_MIME[path.extname(file).toLowerCase()] || 'application/octet-stream');
   });
 }
 
 /* Local-playback routes. Returns true if the request was a media route. */
-async function handleMedia(rootDir, res, pathname) {
-  let m = pathname.match(/^\/probe\/([^/]+)\/(\d+)\/(\d+)$/);
+async function handleMedia(rootDir, req, res, pathname) {
+  let m = pathname.match(/^\/hls\/([^/]+)\/(\d+)\/(\d+)$/);
+  if (m && req.method === 'DELETE') {
+    media.killSession(`${m[1]}/${m[2]}/${m[3]}`);
+    send(res, 200, JSON.stringify({ ok: true }), { 'Content-Type': 'application/json' });
+    return true;
+  }
+  if (req.method !== 'GET') return false;
+  m = pathname.match(/^\/probe\/([^/]+)\/(\d+)\/(\d+)$/);
   if (m) {
     const [, id, s, e] = m;
     const file = await resolveLocalPath(rootDir, id, +s, +e);
@@ -358,7 +469,7 @@ async function handleMedia(rootDir, res, pathname) {
       if (!file) { send(res, 404, 'no local file'); return true; }
       sess = await media.ensureHls(key, file, await media.probe(file));
     }
-    serveSessionFile(sess, name, res);
+    serveSessionFile(sess, name, req, res);
     return true;
   }
   m = pathname.match(/^\/subs\/([^/]+)\/(\d+)\/(\d+)\/(-?\d+)\.vtt$/);
@@ -398,15 +509,39 @@ function handle(staticRoot, dataRoot, runtime, req, res) {
   const remote = !local;
   if (remote && !hasAirSession(req, runtime))
     return reject(res, 403, 'Enable Kinoir Air in Settings, then scan the current pairing code.', pathname);
-  if (req.method === 'POST' && !sameOrigin(req))
+  if ((req.method === 'POST' || req.method === 'DELETE') && !sameOrigin(req))
     return reject(res, 403, 'Cross-site requests are not allowed.', pathname);
   if (remote && req.method === 'POST' && !REMOTE_POST_ROUTES.has(pathname))
     return reject(res, 403, 'Kinoir Air devices are read-only.', pathname);
-  if (req.method === 'GET' &&
+  if ((req.method === 'GET' || req.method === 'DELETE') &&
       (pathname.startsWith('/probe/') || pathname.startsWith('/hls/') || pathname.startsWith('/subs/'))) {
-    handleMedia(dataRoot, res, pathname)
+    handleMedia(dataRoot, req, res, pathname)
       .then(done => { if (!done) send(res, 404, 'Not found'); })
       .catch(err => send(res, 500, JSON.stringify({ error: String(err.message || err) }), { 'Content-Type': 'application/json' }));
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/runtime') {
+    let body = '';
+    req.on('data', c => { body += c; if (body.length > 64 * 1024) req.destroy(); });
+    req.on('end', async () => {
+      let timer;
+      try {
+        const { id } = JSON.parse(body || '{}');
+        if (typeof id !== 'string' || !/^[\w-]+$/.test(id)) throw new Error('invalid id');
+        const library = await readLibrary(dataRoot);
+        const movie = library.find(item => item.id === id && item.type === 'movie');
+        if (!movie?.localPath) throw new Error('no local movie');
+        const info = await Promise.race([
+          media.probe(movie.localPath),
+          new Promise(resolve => { timer = setTimeout(() => resolve(null), 5000); })
+        ]);
+        const minutes = Math.round(info?.duration / 60);
+        send(res, 200, JSON.stringify(info?.ok && Number.isFinite(minutes) && minutes > 0
+          ? { ok: true, minutes } : { ok: false }), { 'Content-Type': 'application/json' });
+      } catch {
+        send(res, 200, JSON.stringify({ ok: false }), { 'Content-Type': 'application/json' });
+      } finally { clearTimeout(timer); }
+    });
     return;
   }
   // ---- AI subtitle generation (offline Whisper) ----
@@ -445,10 +580,7 @@ function handle(staticRoot, dataRoot, runtime, req, res) {
     const lm = pathname.match(/^\/api\/subtitles\/list\/([^/]+)$/);
     if (lm) {
       (async () => {
-        let lib;
-        try {
-          lib = JSON.parse(await fsp.readFile(path.join(dataRoot, 'library', 'library.json'), 'utf8')).library || [];
-        } catch { lib = []; }
+        const lib = await readLibrary(dataRoot);
         const item = lib.find(i => i.id === lm[1]);
         if (!item) return send(res, 404, JSON.stringify({ ok: false }), { 'Content-Type': 'application/json' });
         const rows = [];
@@ -495,10 +627,7 @@ function handle(staticRoot, dataRoot, runtime, req, res) {
       const file = previews.previewPath(dataRoot, pm[1]);
       fs.stat(file, (err, st) => {
         if (err || !st.isFile()) return send(res, 404, 'no preview');
-        res.writeHead(200, { 'Cache-Control': 'no-store', 'Content-Type': 'video/mp4',
-          'Content-Length': st.size });
-        if (req.method === 'HEAD') return res.end();
-        fs.createReadStream(file).pipe(res);
+        streamFile(req, res, file, st, 'video/mp4');
       });
       return;
     }
@@ -508,13 +637,19 @@ function handle(staticRoot, dataRoot, runtime, req, res) {
     req.on('data', c => { body += c; if (body.length > 64 * 1024) req.destroy(); });
     req.on('end', async () => {
       try {
-        const { id } = JSON.parse(body || '{}');
+        const { id, allowCloud } = JSON.parse(body || '{}');
         if (!/^[\w-]+$/.test(String(id || ''))) throw new Error('invalid id');
         if (await previews.reusePreview(dataRoot, id))
           return send(res, 200, JSON.stringify({ ok: true, ready: true, cached: true,
             preview: previews.previewKey(id) }), { 'Content-Type': 'application/json' });
         const file = await firstLocalFile(dataRoot, id);
         if (!file) return send(res, 404, JSON.stringify({ ok: false, error: 'no local file' }),
+          { 'Content-Type': 'application/json' });
+        // Seeking into an online-only Drive file pulls it over the network; only do
+        // that when the user opened the title, never for background/hover warming.
+        if (!allowCloud && (await drive.driveState([file]))[file] === 'online')
+          return send(res, 409, JSON.stringify({ ok: false, online: true,
+            error: 'streams from Google Drive; open the title or download it for a preview' }),
           { 'Content-Type': 'application/json' });
         await previews.buildPreview(dataRoot, id, file);
         send(res, 200, JSON.stringify({ ok: true, ready: true, preview: previews.previewKey(id) }), { 'Content-Type': 'application/json' });
@@ -568,7 +703,34 @@ function handle(staticRoot, dataRoot, runtime, req, res) {
   if (req.method === 'POST' && pathname === '/api/concierge') {
     let body = '';
     req.on('data', c => { body += c; if (body.length > 8 * 1024 * 1024) req.destroy(); });
-    req.on('end', () => ollamaConcierge(res, body));
+    req.on('end', () => {
+      // JSON and zero-temperature calls are background jobs (tags, titles, summaries)
+      let quick = false;
+      try { const p = JSON.parse(body || '{}'); quick = Boolean(p.format) || p.temperature === 0; } catch { /* bad JSON is reported below */ }
+      const chosen = runtime.ai?.resolve?.(quick ? 'quick' : 'chat');
+      return chosen && chosen.provider !== 'ollama' ? cloudConcierge(res, body, chosen) : ollamaConcierge(res, body);
+    });
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/voice/transcribe') {
+    const chunks = []; let size = 0;
+    req.on('data', c => { size += c.length; if (size > MAX_VOICE_BYTES) req.destroy(); else chunks.push(c); });
+    req.on('end', async () => {
+      const json = (status, obj) => send(res, status, JSON.stringify(obj), { 'Content-Type': 'application/json' });
+      try {
+        const text = await transcribe({ audio: Buffer.concat(chunks), mime: String(req.headers['content-type'] || ''),
+          openaiKey: runtime.ai?.openaiKey?.() || '', packsRoot: runtime.packsRoot, resourcesDir: runtime.resourcesDir });
+        json(200, { ok: true, text: String(text || '').trim().slice(0, 500) });
+      } catch (e) {
+        json(502, { ok: false, error: String(e.message || e).slice(0, 300) });
+      }
+    });
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/ai/scores') {
+    let body = '';
+    req.on('data', c => { body += c; if (body.length > 64 * 1024) req.destroy(); });
+    req.on('end', () => handleScores(res, body, runtime.ai?.resolve?.('quick')));
     return;
   }
   if (req.method === 'POST' && pathname === '/api/scan') {
@@ -610,24 +772,39 @@ function startServer(staticRoot, preferredPort = 4174, dataRoot = staticRoot, ru
     let port = preferredPort;
     const maxPort = preferredPort + 25;
     let settled = false;
-    server.on('error', err => {
+    const onError = err => {
       if (err.code === 'EADDRINUSE' && port < maxPort) {
         port += 1;
-        server.listen(port, '0.0.0.0');
+        listen();
       } else if (!settled) {
         settled = true;
         reject(err);
       }
-    });
-    server.listen(port, '0.0.0.0', () => {
+    };
+    function listen() {
+      // macOS can allow a wildcard bind even when another server owns loopback.
+      // shortcut: a process grabbing loopback between probe close and listen still wins; re-check after listen if it ever bites.
+      const probe = net.createServer();
+      probe.once('error', onError);
+      probe.listen(port, '127.0.0.1', () => {
+        probe.close(err => {
+          if (err) return onError(err);
+          server.listen(port, '0.0.0.0');
+        });
+      });
+    }
+    server.on('error', onError);
+    server.once('listening', () => {
       settled = true;
       resolve({ server, port });
     });
+    listen();
   });
 }
 
 module.exports = {
   startServer,
+  readLibrary,
   saveLibrary,
   isLoopbackAddress,
   localAvailability,

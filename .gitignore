@@ -1,6 +1,7 @@
 # personal / private — never commit
 context.md
 library/library.json
+library/library*.json
 library/watch.json
 library.json
 watch.json
@@ -30,4 +31,8 @@ js/vendor/ort-wasm*.wasm
 
 # generated hover teasers (runtime cache)
 previews/
+library/previews/
 library/previews.jsonl
+
+# compiled embedded-mpv module (scripts/build-mpv-embed.sh)
+electron/native/

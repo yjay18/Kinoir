@@ -15,25 +15,43 @@ const TEXT_SUB_CODECS = /^(subrip|srt|ass|ssa|mov_text|webvtt|text)$/i;
 
 // key ("id/s/e") -> { dir, proc, done, created, subs }
 const sessions = new Map();
+const subDirs = new Map();
 const SESSION_TTL = 30 * 60 * 1000;
+
+function killSession(key) {
+  const s = sessions.get(key);
+  if (s) {
+    sessions.delete(key);
+    try { s.proc?.kill('SIGKILL'); } catch { /* gone */ }
+    fsp.rm(s.dir, { recursive: true, force: true }).catch(() => {});
+  }
+  const subDir = subDirs.get(key);
+  if (subDir) {
+    subDirs.delete(key);
+    fsp.rm(subDir, { recursive: true, force: true }).catch(() => {});
+  }
+  return Boolean(s || subDir);
+}
 
 function sweep() {
   const now = Date.now();
   for (const [key, s] of sessions) {
-    if (now - s.created > SESSION_TTL) {
-      try { s.proc?.kill('SIGKILL'); } catch { /* gone */ }
-      fsp.rm(s.dir, { recursive: true, force: true }).catch(() => {});
-      sessions.delete(key);
-    }
+    if (now - s.created > SESSION_TTL) killSession(key);
   }
 }
+
+setInterval(sweep, 5 * 60 * 1000).unref();
 
 function killAllSessions() {
   for (const [, s] of sessions) {
     try { s.proc?.kill('SIGKILL'); } catch { /* gone */ }
-    fs.rmSync(s.dir, { recursive: true, force: true });
+    try { fs.rmSync(s.dir, { recursive: true, force: true }); } catch { /* gone */ }
   }
   sessions.clear();
+  for (const [, dir] of subDirs) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* gone */ }
+  }
+  subDirs.clear();
 }
 
 /* Probe with `ffmpeg -i` (ffprobe may be absent) and scrape stderr. */
@@ -122,7 +140,11 @@ async function ensureHls(key, file, info) {
 /* Extract one embedded text subtitle track to WebVTT (cached in the session dir). */
 async function subtitleVtt(key, file, subIndex) {
   const sess = sessions.get(key);
-  const dir = sess ? sess.dir : await fsp.mkdtemp(path.join(os.tmpdir(), 'kinoir-sub-'));
+  let dir = sess?.dir || subDirs.get(key);
+  if (!dir) {
+    dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kinoir-sub-'));
+    subDirs.set(key, dir);
+  }
   const out = path.join(dir, `sub_${subIndex}.vtt`);
   try { const st = await fsp.stat(out); if (st.size > 0) return out; } catch { /* build it */ }
   await new Promise((resolve, reject) => {
@@ -134,4 +156,4 @@ async function subtitleVtt(key, file, subIndex) {
   return out;
 }
 
-module.exports = { probe, ensureHls, subtitleVtt, killAllSessions, sessions };
+module.exports = { probe, ensureHls, subtitleVtt, killSession, killAllSessions, sessions };

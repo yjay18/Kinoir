@@ -13,7 +13,7 @@ const THEME_IDS = new Set(THEMES.map(theme => theme.id));
 const systemAppearance = window.matchMedia?.('(prefers-color-scheme: light)');
 
 export function normaliseTheme(preference) {
-  return THEME_IDS.has(preference) ? preference : 'aurora';
+  return THEME_IDS.has(preference) ? preference : 'graphite';
 }
 
 export function resolvedTheme(preference) {
