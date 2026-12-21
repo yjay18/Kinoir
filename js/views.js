@@ -715,10 +715,10 @@ function detailHtml(id) {
   </section>
   <div class="detail-tabs" data-navrow>
     ${seasons ? '<button data-tab="episodes" class="focusable" aria-pressed="true">Episodes</button>' : ''}
-    <button class="focusable" data-tab="reviews" aria-pressed="${!seasons}">Audience reviews
+    <button class="focusable" data-tab="reviews" aria-pressed="${!seasons}"><span class="tab-long">Audience reviews</span><span class="tab-short">Reviews</span>
       <span class="meter">${item.rt?.url && item.rt.audience != null ? esc(item.rt.audience) + '%'+ (seasons ? ' series' : '') : ''}</span></button>
     <button class="focusable" data-tab="details" aria-pressed="false">Details</button>
-    <button class="focusable" data-tab="similar" aria-pressed="false">More like this</button>
+    <button class="focusable" data-tab="similar" aria-pressed="false"><span class="tab-long">More like this</span><span class="tab-short">Similar</span></button>
   </div>
   ${seasons}
   <section class="review-pane" data-pane="reviews" ${seasons ? 'hidden' : ''}>${scoresHtml(item)}</section>

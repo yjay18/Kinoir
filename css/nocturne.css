@@ -145,6 +145,7 @@ main#view:has(.hero) { padding-top:0 }
 .detail-tabs { display:flex; position:relative; gap:2.4em; border-bottom:1px solid var(--stroke); overflow-x:auto; scrollbar-width:none; font-size:clamp(15px,1.22vw,24px); margin-bottom:18px }
 .detail-tabs button { font-weight:500; color:var(--text-dim); white-space:nowrap; padding:.65em 0 1.05em; border-bottom:2px solid transparent }
 .detail-tabs button[aria-pressed=true] { color:var(--text); border-color:currentColor }
+.detail-tabs .tab-short, .detail-tabs .meter:empty { display:none }
 .detail-tabs .meter { font-size:.86em; color:var(--accent); margin-left:.4em }
 #view .detail-body { position:relative; padding:0; margin:0; max-width:none }
 .season-block { margin:0 }
@@ -237,6 +238,16 @@ main#view:has(.hero) { padding-top:0 }
   .row-arrow { display:none }
   .episode-frame { aspect-ratio:1.78 }
   .ep-row .hero-mark.ep-mark { opacity:1 }
+}
+
+@media (max-width:540px) {
+  .detail-tabs { font-size:clamp(13px,3.7vw,15px); gap:12px; justify-content:space-between }
+  .detail-tabs .tab-long { display:none }
+  .detail-tabs .tab-short { display:inline }
+  .review-pane .rt-scores { flex-wrap:wrap; gap:1.25em }
+}
+@media (max-width:380px) {
+  .detail-tabs:has([data-tab="episodes"]) .meter { display:none }
 }
 
 /* Concierge */
