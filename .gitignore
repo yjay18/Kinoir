@@ -36,3 +36,6 @@ library/previews.jsonl
 
 # compiled embedded-mpv module (scripts/build-mpv-embed.sh)
 electron/native/
+
+# Per-library artwork cache
+library/artwork/

@@ -29,6 +29,7 @@ import { focusFirst } from './nav.js';
 import { initVoiceSearch } from './voice.js';
 import { attachDriveCopies } from './download.js';
 import { loadPreviewManifest, startPreviewWorker, hydrateStills } from './previews.js';
+import { loadArtwork } from './artwork.js';
 import { applyTheme, watchSystemTheme } from './theme.js';
 import { startLocalAvailabilityMonitor } from './local-media.js';
 import './hover.js';               // side-effect: hover-preview listeners
@@ -59,7 +60,15 @@ const semanticModule = () => semanticModulePromise ||= import('./semantic.js');
 // can stay enabled without inline event-handler attributes.
 document.addEventListener('error', event => {
   const media = event.target;
-  if (media instanceof HTMLElement && media.matches('[data-remove-on-error]')) media.remove();
+  if (!(media instanceof HTMLImageElement) || !media.src.includes('/library/artwork/')) {
+    if (media instanceof HTMLElement && media.matches('[data-remove-on-error]')) media.remove();
+    return;
+  }
+  // An exported library may have travelled without its local artwork folder.
+  const key = media.src.split('/').pop();
+  const fallback = state.library.find(i => i.hdCover?.file === key || i.hdCover?.card === key)?.cover;
+  if (fallback?.startsWith('data:image/')) media.src = fallback;
+  else media.remove();
 }, true);
 document.addEventListener('playing', event => {
   const media = event.target;
@@ -183,6 +192,10 @@ $('#modal-root').addEventListener('click', e => {
 });
 
 /* ---------- boot ---------- */
+await loadArtwork().catch(() => {});  // File-mode and browser-only libraries keep their inline covers.
+window.addEventListener('artwork-ready', () => {
+  if (state.view.name !== 'player') render();
+});
 // clean up demo entries left over from earlier versions
 const isDemoLink = s => String(s || '').includes('1DemoFileIdReplaceMe123');
 const cleaned = state.library.filter(i => !(i.demo || isDemoLink(i.link) ||

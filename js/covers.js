@@ -1,9 +1,10 @@
 /* ================= Covers & visual helpers ================= */
+import { artworkFor, coverImage } from './artwork.js';
 import { esc } from './dom.js';
 import { hasLocalDownload, hasMissingLocalMedia } from './local-media.js';
 import { hasDriveSource } from './drive.js';
 
-/* --- Covers (data-URLs stored right in the library JSON) --- */
+/* The small inline copy travels with exports even when the Mac cache is unavailable. */
 export function fileToDataUrl(file) {
   return new Promise((res, rej) => {
     const r = new FileReader();
@@ -34,7 +35,7 @@ export async function coverFromFile(file) {
 }
 
 /* --- Visual helpers --- */
-export const coverSrc = item => item.cover || '';
+export const coverSrc = (item, full = false) => coverImage(item, artworkFor(item), full);
 
 
 const PALETTES = [

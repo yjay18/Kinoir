@@ -1,6 +1,7 @@
 /* ================= AI Concierge ================= */
 import { state, store, saveSettings, saveLibrary, isAirClient } from './state.js';
 import { $, esc, toast } from './dom.js';
+import { artworkFor, episodeImage, wideImage } from './artwork.js';
 import { coverSrc, gradientFor } from './covers.js';
 import { episodeCode, formatShowDates, timeBudget, viewingMinutes } from './format.js';
 import { llmStream } from './ai.js';
@@ -489,7 +490,8 @@ function chatCardsHtml(cards, opts = {}) {
     const minutes = remaining(i);
     const sub = [i.type === 'show' ? episodeCode(i, pos.s, pos.e) : 'Film',
       minutes && `${minutes} min${log?.pos ? ' left' : ''}`].filter(Boolean).join('　·　');
-    const src = i.backdrop || i.seasons?.[pos.s]?.episodes[pos.e]?.image || coverSrc(i);
+    const entry = artworkFor(i);
+    const src = wideImage(i,entry) || episodeImage(i.seasons?.[pos.s]?.episodes[pos.e],entry) || coverSrc(i);
     return `<button class="chat-card ${opts.playlist ? 'playlist-card' : ''}" data-chat-play="${esc(i.id)}">
       ${opts.playlist ? `<span class="chat-card-rank">${idx ? 'A shorter option' : 'For tonight'}</span>` : ''}
       <span class="chat-card-cover" style="background:${gradientFor(i.title)}">

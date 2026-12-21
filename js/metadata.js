@@ -1,5 +1,6 @@
 /* ================= Web lookup (free — TVMaze + Wikipedia, optional Brave) ================= */
 import { state } from './state.js';
+import { bestMatch, splitTitle, mediaTitleKey, releaseYear } from './titlematch.js';
 import { wikiGenres, wikiPoster } from './wikimeta.js';
 
 export const stripTags = s => String(s || '').replace(/<[^>]+>/g, '').trim();
@@ -7,10 +8,11 @@ export const stripTags = s => String(s || '').replace(/<[^>]+>/g, '').trim();
 export const withTimeout = (p, ms = 5000) =>
   Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
 
-export async function searchTVMaze(q) {
-  const r = await fetch(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(q)}`);
-  if (!r.ok) return [];
-  return (await r.json()).slice(0, 5).map(x => tvmazeShowInfo(x.show));
+export async function lookupShow(q, year) {
+  const {title} = splitTitle(q);
+  const r = await fetch(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(title)}`);
+  if (!r.ok) return null;
+  return bestMatch(q, (await r.json()).map(x => tvmazeShowInfo(x.show)), year);
 }
 
 export async function tvmazeShow(showId) {
@@ -47,28 +49,40 @@ export async function tvmazeEpisodes(showId) {
       title: e.name || `Episode ${e.number}`,
       airdate: e.airdate || '',
       runtime: e.runtime || null,
-      subtitle: stripTags(e.summary)
+      subtitle: stripTags(e.summary), link:'', localPath:''
     });
   }
   return Object.keys(bySeason).sort((a, b) => a - b)
     .map(n => ({ name: n === '0' ? 'Specials' : `Season ${n}`, episodes: bySeason[n] }));
 }
 
-export async function wikiSummary(title) {
+export async function wikiSummary(page) {
   const sum = await fetch('https://en.wikipedia.org/api/rest_v1/page/summary/' +
-    encodeURIComponent(title)).then(r => r.json());
-  // Display title drops Wikipedia's "(2025 film)" disambiguation; wikiTitle keeps it.
-  const clean = String(sum.title || '').replace(/\s*\([^)]*\b(film|movie|tv series|series|miniseries)\b[^)]*\)\s*$/i, '').trim();
-  return { title: clean, summary: sum.extract || '',
+    encodeURIComponent(page)).then(r => r.json());
+  if (!sum.title || sum.type === 'disambiguation') return null;
+  const {title} = splitTitle(sum.title);
+  const year = releaseYear({wikiTitle:sum.title, subtitle:sum.description}) || releaseYear({subtitle:sum.extract});
+  const film = /\b(?:film|movie)\b/i.test(sum.description || '') && !/\b(?:series|franchise|novel|book)\b/i.test(sum.description);
+  return { title, year, film, summary: sum.extract || '',
     image: wikiPoster(sum), genres: wikiGenres(sum.description, sum.extract), wikiTitle: sum.title };
 }
 
-export async function wikiLookup(q) {
-  const s = await fetch('https://en.wikipedia.org/w/api.php?action=opensearch' +
-    `&search=${encodeURIComponent(q)}&limit=1&origin=*&format=json`).then(r => r.json());
-  const title = s[1]?.[0];
-  if (!title) return null;
-  return wikiSummary(title);
+export async function lookupMovie(q, year, runtime) {
+  const query = splitTitle(q);
+  const date = year || query.year;
+  const response = await fetch('/api/artwork/movie', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({title:query.title, year:date, runtime}), signal:AbortSignal.timeout(6000)
+  }).catch(() => null);
+  // A null response means the catalogue could not distinguish the releases.
+  if (response?.ok) return response.json();
+  const search = await fetch('https://en.wikipedia.org/w/api.php?action=opensearch' +
+    `&search=${encodeURIComponent(query.title)}&limit=10&origin=*&format=json`).then(r => r.json());
+  const pages = (search[1] || []).filter(t => mediaTitleKey(t) === mediaTitleKey(query.title)
+    && (!date || !splitTitle(t).year || splitTitle(t).year === date));
+  if (pages.length > 4) return null;
+  const results = await Promise.all(pages.map(t => wikiSummary(t).catch(() => null)));
+  return bestMatch(query.title, results.filter(x => x?.film), date);
 }
 
 async function braveSearch(q) {

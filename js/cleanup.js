@@ -4,15 +4,16 @@
 import { state, store, saveLibrary, isAirClient } from './state.js';
 import { $, esc, toast } from './dom.js';
 import { llmJson, yearOf } from './ai.js';
-import { searchTVMaze, tvmazeEpisodes, wikiLookup, withTimeout } from './metadata.js';
+import { lookupShow, tvmazeEpisodes, lookupMovie, withTimeout } from './metadata.js';
 import { render } from './views.js';
 import { isEpisodeAvailable } from './progress.js';
 import { refreshLocalAvailability } from './local-media.js';
 import { missingEpisodeSummary } from './health-format.js';
-
-const norm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
-const cleanWiki = t => String(t ?? '')
-  .replace(/\s*\([^)]*\b(film|movie|tv series|series|miniseries)\b[^)]*\)\s*$/i, '').trim();
+import { movieWarning, mediaTitleKey as norm } from './titlematch.js';
+import { managedCover } from './artwork.js';
+import { coverSrc } from './covers.js';
+import { formatShowDates } from './format.js';
+import { openAddModal } from './modals.js';
 
 let currentDups = [];
 let currentWrong = [];
@@ -28,7 +29,8 @@ function dupGroups(library) {
   const groups = [];
   for (const list of byKey.values()) {
     if (list.length < 2) continue;
-    // same year when both entries have one; a missing year matches anything
+    // Never let one undated entry join two different remakes.
+    const distinctYears = new Set(list.map(yearOf).filter(Boolean));
     const used = new Set();
     list.forEach((item, i) => {
       if (used.has(i)) return;
@@ -38,7 +40,10 @@ function dupGroups(library) {
       for (let j = i + 1; j < list.length; j++) {
         if (used.has(j)) continue;
         const y2 = yearOf(list[j]);
-        if (!y || !y2 || y === y2) { cluster.push(list[j]); used.add(j); }
+        const id = item.imdbId || item.tvmazeId;
+        const other = list[j].imdbId || list[j].tvmazeId;
+        if (id && other && String(id) !== String(other)) continue;
+        if (y === y2 || distinctYears.size <= 1) { cluster.push(list[j]); used.add(j); }
       }
       if (cluster.length > 1) groups.push(cluster);
     });
@@ -93,7 +98,12 @@ function mergeSeasonFiles(keep, other) {
 }
 
 function mergeInto(keep, other) {
-  if (!keep.cover && other.cover) keep.cover = other.cover;
+  if (!keep.cover && other.cover) {
+    keep.cover = other.cover;
+    keep.customCover = other.customCover;
+    keep.hdCover = other.hdCover;
+  }
+  if (!keep.imdbId && other.imdbId) keep.imdbId = other.imdbId;
   if (!keep.subtitle && other.subtitle) keep.subtitle = other.subtitle;
   if (!keep.genre && other.genre) keep.genre = other.genre;
   if (!keep.dates && other.dates) keep.dates = other.dates;
@@ -211,11 +221,11 @@ async function llmWrongMatches(candidates) {
 function wrongRowHtml(w, wi) {
   return `<div class="cleanup-row">
     <div class="cleanup-copy">
-      <div><b>${esc(w.item.title)}</b> → <b>${esc(w.correctTitle)}</b></div>
-      <small>File “${esc(w.fileName)}” doesn't match the title</small>
+      <div><b>${esc(w.item.title)}</b>${w.correctTitle ? ` → <b>${esc(w.correctTitle)}</b>` : ''}</div>
+      <small>${esc(w.warning || `File “${w.fileName}” doesn't match the title`)}</small>
     </div>
     <div class="cleanup-actions">
-      <button type="button" class="pill-btn small accent focusable" data-wrong-fix="${wi}">Fix</button>
+      <button type="button" class="pill-btn small accent focusable" data-wrong-fix="${wi}">${w.warning ? 'Review' : 'Fix'}</button>
       <button type="button" class="pill-btn small focusable" data-wrong-ignore="${wi}">Ignore</button>
     </div>
   </div>`;
@@ -233,22 +243,26 @@ async function fillWrong() {
   const box = $('[data-cleanup-body="wrong"]');
   if (!box) return;
   const ignored = new Set(store.get('cleanupIgnored', []));
-  const candidates = state.library
-    .filter(i => !ignored.has(i.id))
+  const items = state.library.filter(i => !ignored.has(i.id));
+  currentWrong = items.map(item => ({item, warning:movieWarning(item)})).filter(w => w.warning);
+  if (currentWrong.length) renderWrongList();
+  const candidates = items
+    .filter(i => !movieWarning(i))
     .map(item => ({ item, name: itemFileName(item), overlap: fileTitleOverlap(item) }))
     .filter(c => c.name && c.overlap < WRONG_OVERLAP)
     .slice(0, 60);
   if (!candidates.length) {
+    if (currentWrong.length) return;
     box.innerHTML = '<div class="cleanup-empty">No likely wrong matches found ✓</div>';
     return;
   }
   const verdicts = await llmWrongMatches(candidates);
+  if (!box.isConnected) return;
   if (!verdicts) {
-    box.innerHTML = `<div class="cleanup-empty">Couldn't reach the AI provider to review ${candidates.length} candidate${candidates.length === 1 ? '' : 's'}.</div>
+    box.innerHTML += `<div class="cleanup-empty">Couldn't reach the AI provider to review ${candidates.length} candidate${candidates.length === 1 ? '' : 's'}.</div>
       <button type="button" class="pill-btn small focusable" data-wrong-retry>Try again</button>`;
     return;
   }
-  currentWrong = [];
   for (const v of (Array.isArray(verdicts) ? verdicts : [])) {
     const idx = +v?.index;
     const cand = candidates[idx];
@@ -260,33 +274,20 @@ async function fillWrong() {
   renderWrongList();
 }
 
-function seasonsFromTvmaze(seasons) {
-  return seasons.map(s => ({
-    name: s.name,
-    episodes: s.episodes.map(ep => ({
-      tvmazeId: ep.tvmazeId, season: ep.season, number: ep.number,
-      title: ep.title, airdate: ep.airdate, runtime: ep.runtime || null,
-      subtitle: ep.subtitle, link: '', localPath: ''
-    }))
-  }));
-}
-
 async function fixWrongMatch(item, correctTitle) {
   if (item.type === 'movie') {
-    let info = await withTimeout(wikiLookup(`${correctTitle} ${yearOf(item)} film`), 6000).catch(() => null);
-    if (!info || !info.summary) info = await withTimeout(wikiLookup(`${correctTitle} film`), 6000).catch(() => null);
-    if (info && (info.summary || info.image)) {
-      item.title = cleanWiki(info.title) || correctTitle;
-      item.subtitle = info.summary?.slice(0, 180) || item.subtitle;
-      item.cover = info.image || item.cover;
-      item.wikiTitle = info.wikiTitle || item.wikiTitle;
-    } else {
-      item.title = correctTitle;
-    }
-    return;
+    const info = await withTimeout(lookupMovie(correctTitle), 7500).catch(() => null);
+    if (!info) return false;
+    item.title = info.title || correctTitle;
+    item.subtitle = info.summary?.slice(0, 180) || '';
+    if (!item.customCover && managedCover(item.cover)) item.cover = info.image || '';
+    item.wikiTitle = info.wikiTitle || '';
+    item.imdbId = info.imdbId || '';
+    item.dates = info.year || '';
+    return true;
   }
-  const info = (await withTimeout(searchTVMaze(correctTitle), 6000).catch(() => []))[0];
-  if (!info) { item.title = correctTitle; return; }
+  const info = await withTimeout(lookupShow(correctTitle), 6000).catch(() => null);
+  if (!info) return false;
   const seasons = await withTimeout(tvmazeEpisodes(info.id), 8000).catch(() => []);
   // keep existing local files, mapped onto the new episodes by season/episode number
   const files = new Map();
@@ -298,23 +299,30 @@ async function fixWrongMatch(item, correctTitle) {
   item.tvmazeId = String(info.id);
   if (info.genres?.length) item.genre = info.genres.slice(0, 2).join(' · ');
   if (info.summary) item.subtitle = info.summary.slice(0, 180);
-  if (info.image) item.cover = info.image;
+  if (!item.customCover && managedCover(item.cover)) item.cover = info.image || '';
+  item.dates = formatShowDates(info);
   if (seasons.length) {
-    item.seasons = seasonsFromTvmaze(seasons);
+    item.seasons = seasons;
     for (const se of item.seasons)
       for (const ep of se.episodes || []) {
         const f = files.get(`${ep.season}:${ep.number}`);
         if (f) { ep.localPath = f.localPath; ep.link = f.link; }
       }
   }
+  return true;
 }
 
 async function fixWrong(wi) {
   const w = currentWrong[wi];
   if (!w) return;
+  if (w.warning) { openAddModal(w.item.id); return; }
   const btn = $(`[data-wrong-fix="${wi}"]`);
   if (btn) { btn.disabled = true; btn.textContent = 'Fixing…'; }
-  await fixWrongMatch(w.item, w.correctTitle);
+  if (!await fixWrongMatch(w.item, w.correctTitle)) {
+    if (btn) { btn.disabled = false; btn.textContent = 'Fix'; }
+    toast('No clear match. Edit the title and specify its release year or exact page.');
+    return;
+  }
   saveLibrary();
   currentWrong.splice(wi, 1);
   renderWrongList();
@@ -346,11 +354,12 @@ async function fillMissing() {
       String(a.item.title || '').localeCompare(String(b.item.title || '')));
   if (!rows.length) { box.innerHTML = '<div class="cleanup-empty">No missing episodes found ✓</div>'; return; }
   box.innerHTML = rows.map(({ item, summary }, i) => {
+    const cover = coverSrc(item);
     return `<div class="cleanup-missing-show">
       <button type="button" class="cleanup-missing-toggle focusable" data-missing-toggle
         aria-expanded="false" aria-controls="cleanup-seasons-${i}">
-        <span class="cleanup-thumb" aria-hidden="true">${item.cover
-          ? `<img src="${esc(item.cover)}" alt="" loading="lazy" data-remove-on-error>` : ''}</span>
+        <span class="cleanup-thumb" aria-hidden="true">${cover
+          ? `<img src="${esc(cover)}" alt="" loading="lazy" data-remove-on-error>` : ''}</span>
         <b class="cleanup-missing-title">${esc(item.title)}</b>
         <span class="cleanup-missing-count">${summary.available} of ${summary.total} episodes available</span>
         <span class="cleanup-missing-range" title="${esc(summary.label)}">${esc(summary.label)}</span>

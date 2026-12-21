@@ -10,6 +10,8 @@ also contain or interact with separately licensed software and models.
 | Electron | MIT |
 | hls.js | Apache-2.0 |
 | qrcode | MIT |
+| sharp | Apache-2.0 |
+| @img/sharp-libvips | LGPL-3.0-or-later |
 | ONNX Runtime (onnxruntime-node) | MIT |
 | [Silero VAD v6.2](https://github.com/snakers4/silero-vad/tree/v6.2) | [MIT, Silero Team](electron/assets/silero-LICENSE) |
 | Transformers.js | Apache-2.0 |
@@ -32,3 +34,12 @@ distribution terms.
 
 No optional application's binary should be committed to this repository or
 included in a release without a separate license and redistribution review.
+
+## Metadata and images
+
+Kinoir looks up public catalogue entries and artwork at runtime using
+[TVmaze](https://www.tvmaze.com/api), [Wikipedia](https://en.wikipedia.org),
+[Wikidata](https://www.wikidata.org), [Cinemeta](https://v3-cinemeta.strem.io/)
+[MetaHub](https://images.metahub.space/) and [TMDB](https://www.themoviedb.org/).
+Downloaded posters, backdrops
+and stills stay in the user's library and are excluded from application builds.

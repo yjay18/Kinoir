@@ -1,4 +1,5 @@
 /* ================= App state & persistence ================= */
+import { refreshArtwork } from './artwork.js';
 import { toast } from './dom.js';
 
 export const store = {
@@ -80,6 +81,7 @@ export const isAirClient =
 
 let diskSaveTimer = null;
 let diskSaveWarned = false;
+let artworkTimer;
 
 async function saveLibraryToDisk() {
   try {
@@ -89,6 +91,8 @@ async function saveLibraryToDisk() {
       body: JSON.stringify({ library: state.library })
     });
     if (!r.ok) throw new Error('autosave failed');
+    clearTimeout(artworkTimer);
+    artworkTimer = setTimeout(() => refreshArtwork().catch(() => {}), 1000);
   } catch {
     if (!diskSaveWarned && location.protocol !== 'file:') {
       diskSaveWarned = true;

@@ -10,6 +10,8 @@ const fsp = require('fs/promises');
 const path = require('path');
 const media = require('./media');
 const scanner = require('./scanner');
+const artwork = require('./artwork');
+const { artworkFor } = require('../js/artwork.js');
 const previews = require('./previews');
 const subtitles = require('./subtitles');
 const ai = require('./ai');
@@ -315,6 +317,8 @@ function serveStatic(staticRoot, dataRoot, req, res, remote = false) {
   try { urlPath = decodeURIComponent(req.url.split('?')[0]); }
   catch { return send(res, 400, 'Bad request'); }
   if (urlPath === '/' || urlPath === '') urlPath = '/index.html';
+  const artFile = /^\/library\/artwork\/[a-f0-9]{24}\.(?:jpg|webp)$/.test(urlPath);
+  if (urlPath.startsWith('/library/artwork/') && !artFile) return send(res, 404, 'Not found');
   const allowed = urlPath === '/index.html' || urlPath.startsWith('/library/') ||
     STATIC_PREFIXES.some(prefix => urlPath.startsWith(prefix));
   if (!allowed) return send(res, 404, 'Not found');
@@ -340,21 +344,9 @@ function serveStatic(staticRoot, dataRoot, req, res, remote = false) {
       filePath,
       stat,
       MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
-      SECURITY_HEADERS
+      artFile ? { ...SECURITY_HEADERS, 'Cache-Control':'private, max-age=31536000, immutable' } : SECURITY_HEADERS
     );
   });
-}
-
-/* Collect every local file path already linked in the saved library. */
-async function knownLocalPaths(rootDir) {
-  const set = new Set();
-  const lib = await readLibrary(rootDir);
-  for (const item of lib) {
-    if (item.localPath) set.add(item.localPath);
-    for (const s of item.seasons || [])
-      for (const ep of s.episodes || []) if (ep.localPath) set.add(ep.localPath);
-  }
-  return set;
 }
 
 async function localAvailability(rootDir) {
@@ -397,8 +389,7 @@ async function handleScan(rootDir, res, body) {
   const roots = [path.join(rootDir, 'Media'), ...(Array.isArray(payload.roots) ? payload.roots : [])]
     .filter(Boolean);
   const uniq = [...new Set(roots.map(r => path.resolve(r)))];
-  const known = await knownLocalPaths(rootDir);
-  const result = await scanner.scanRoots(uniq, known);
+  const result = await scanner.scanRoots(uniq, await readLibrary(rootDir));
   send(res, 200, JSON.stringify({ ok: true, roots: uniq, ...result }), { 'Content-Type': 'application/json' });
 }
 
@@ -501,6 +492,57 @@ async function handleMedia(rootDir, req, res, pathname) {
   return false;
 }
 
+// Coalesce saves during a long download. Always re-read the most recent
+// library before starting another pass, and never write two indexes at once.
+function updateArtwork(root, runtime, force) {
+  runtime.checkArt = true;
+  runtime.forceArt ||= force;
+  if (!runtime.artJob) {
+    runtime.artJob = (async () => {
+      let updated = false;
+      while (runtime.checkArt) {
+        runtime.checkArt = false;
+        const force = runtime.forceArt;
+        runtime.forceArt = false;
+        const library = await readLibrary(root);
+        await artwork.refresh(root, library.filter(i => i.tvmazeId || i.wikiTitle || i.imdbId ||
+          (i.type === 'movie' && (i.dates || i.localPath))), {force, progress:() => { updated = true; }});
+      }
+      return {updated};
+    })().finally(() => { runtime.artJob = null; });
+  }
+  return runtime.artJob;
+}
+
+async function handleArtwork(root, runtime, req, res, pathname) {
+  const reply = (data, status=200) => send(res,status,JSON.stringify(data),{'Content-Type':'application/json'});
+  if (req.method === 'GET' && pathname === '/api/artwork') {
+    const [library,index] = await Promise.all([readLibrary(root),artwork.loadIndex(root)]);
+    return reply(Object.fromEntries(library.map(i => [i.id,artworkFor(i,index)])));
+  }
+  if (req.method !== 'POST') return reply({},405);
+  if (pathname === '/api/artwork/refresh') {
+    const force = new URL(req.url,'http://localhost').searchParams.get('force') === '1';
+    return reply(await updateArtwork(root,runtime,force));
+  }
+  const upload = pathname === '/api/artwork/upload';
+  const limit = upload ? artwork.MAX_IMAGE : 4096;
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) return reply({},413);
+    chunks.push(chunk);
+  }
+  const bytes = Buffer.concat(chunks);
+  if (upload) return reply(await artwork.saveUpload(root,bytes));
+  if (pathname === '/api/artwork/movie') {
+    const {title,year,runtime:minutes} = JSON.parse(bytes.toString());
+    return reply(await artwork.movieInfo(title,year,undefined,minutes));
+  }
+  reply({},404);
+}
+
 function handle(staticRoot, dataRoot, runtime, req, res) {
   const pathname = req.url.split('?')[0];
   if (!trustedHost(req)) return reject(res, 421, 'This hostname is not allowed.', pathname);
@@ -530,6 +572,11 @@ function handle(staticRoot, dataRoot, runtime, req, res) {
     handleMedia(dataRoot, req, res, pathname)
       .then(done => { if (!done) send(res, 404, 'Not found'); })
       .catch(err => send(res, 500, JSON.stringify({ error: String(err.message || err) }), { 'Content-Type': 'application/json' }));
+    return;
+  }
+  if (pathname === '/api/artwork' || pathname.startsWith('/api/artwork/')) {
+    handleArtwork(dataRoot,runtime,req,res,pathname)
+      .catch(() => reject(res,400,'Artwork unavailable.',pathname));
     return;
   }
   if (req.method === 'POST' && pathname === '/api/runtime') {

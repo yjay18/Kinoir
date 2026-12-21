@@ -21,7 +21,7 @@ function navigation(hero) {
   const source = fs.readFileSync(path.join(__dirname, '../js/views.js'), 'utf8')
     .replace(/^import[\s\S]*?from '[^']+';$/gm, '').replace(/^export /gm, '');
   const context = {
-    state, ...require('../js/homefilter.js'), isAirClient: false, hydrateStills() {},
+    state, ...require('../js/artwork.js'), ...require('../js/homefilter.js'), isAirClient: false, hydrateStills() {},
     playbackPosition: () => ({ s: 0, e: 0 }), formatRuntime: () => '', store: { get: (_key, value) => value, set() {} },
     window: { scrollTo() {}, addEventListener() {}, kinoir: {
       onEmbeddedEvent(fn) { listener = fn; },

@@ -1,57 +1,35 @@
-/* Folder auto-scan: ask the server to walk the media roots, enrich each new file
-   with TVMaze (shows) / Wikipedia (movies) — using the local llama model to clean
-   up filenames it can't match — then let the user confirm before merging into the
-   library. Also offers to delete titles that have no Drive link or local file. */
+/* Review local media candidates before merging files into the library. */
 
 import { state, saveLibrary, uid } from './state.js';
 import { $, $$, esc, toast } from './dom.js';
-import { searchTVMaze, tvmazeEpisodes, wikiLookup, withTimeout } from './metadata.js';
+import { lookupShow, tvmazeEpisodes, lookupMovie, withTimeout } from './metadata.js';
 import { isPlayable } from './taxonomy.js';
-import { gradientFor } from './covers.js';
+import { gradientFor, coverSrc } from './covers.js';
 import { openAddModal } from './modals.js';
 import { render } from './views.js';
-import { findLibraryTitleMatch } from './titlematch.js';
+import { findEpisode, findLibraryTitleMatch, releaseYear, mediaTitleKey } from './titlematch.js';
 import { llmComplete } from './ai.js';
-
-const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-// strip Wikipedia disambiguation, e.g. "Interstellar (film)" -> "Interstellar"
-const cleanWiki = t => String(t || '')
-  .replace(/\s*\([^)]*\b(film|movie|tv series|series|miniseries)\b[^)]*\)\s*$/i, '').trim();
+import { formatShowDates } from './format.js';
 
 let scanState = null;
 
-async function llmTitle(cand, kind) {
-  const t = await llmComplete(
-    `Identify the official ${kind === 'movie' ? 'movie' : 'TV show'} title for this media file. ` +
-    'Names may be misspelled, abbreviated or run together (e.g. "Alienromulus" is "Alien: Romulus"). ' +
-    `Reply with ONLY the title — no year, no season/episode, no quality tags, nothing else.\n\n` +
-    `Filename: "${String(cand.rawName || '').split(/[\\/]/).pop()}"`);
-  return t.replace(/^["'\s]+|["'\s]+$/g, '').split('\n')[0].slice(0, 80).trim();
-}
-
-/* ---- enrichment ---- */
-async function enrichMovie(cand) {
-  const q = cand.year ? `${cand.title} ${cand.year} film` : `${cand.title} film`;
-  let info = await withTimeout(wikiLookup(q), 6000).catch(() => null);
-  if (!info || !info.summary) {
-    const t = await llmTitle(cand, 'movie');
-    if (t && norm(t) !== norm(cand.title)) {
-      cand.title = t;
-      info = await withTimeout(wikiLookup(`${t} film`), 6000).catch(() => null);
-    }
-  }
-  return info && (info.summary || info.image) ? info : null;
+async function identify(name, year, type) {
+  const lookup = type === 'show' ? lookupShow : lookupMovie;
+  const search = title => withTimeout(lookup(title,year), 7500).catch(() => null);
+  const info = await search(name);
+  if (info) return info;
+  // Expand compressed spellings only. A model suggestion must still agree
+  // with the title and match a provider without a tie.
+  const proposal = await llmComplete(
+    `Restore the word breaks in this ${type} title. Return only the title. Keep all letters and numbers.\n${name}`
+  ).catch(() => '');
+  const title = proposal?.trim().slice(0,140);
+  if (!title || title === name || mediaTitleKey(title).replaceAll(' ','') !== mediaTitleKey(name).replaceAll(' ','')) return null;
+  return search(title);
 }
 
 async function enrichShow(cand) {
-  let info = (await withTimeout(searchTVMaze(cand.show), 6000).catch(() => []))[0];
-  if (!info) {
-    const t = await llmTitle(cand.episodes?.[0] || cand, 'show');   // groups carry no filename
-    if (t && norm(t) !== norm(cand.show)) {
-      cand.show = t;
-      info = (await withTimeout(searchTVMaze(t), 6000).catch(() => []))[0];
-    }
-  }
+  const info = await identify(cand.show, cand.year, 'show');
   if (!info) return null;
   const seasons = await withTimeout(tvmazeEpisodes(info.id), 8000).catch(() => []);
   return { info, seasons };
@@ -98,14 +76,15 @@ export async function openScanFlow() {
   const movies = [];
   for (const cand of newMovies) {
     tick(cand.title);
-    const existing = findLibraryTitleMatch(state.library, 'movie', cand.title);
-    movies.push({ cand, existing, info: existing ? null : await enrichMovie(cand) });
+    const existing = findLibraryTitleMatch(state.library, 'movie', cand.title, cand.year);
+    movies.push({ cand, existing, info: existing ? null : await identify(cand.title,cand.year,'movie') });
     done++;
   }
   const shows = [];
   for (const group of newShows) {
     tick(group.show);
-    const existing = findLibraryTitleMatch(state.library, 'show', group.show);
+    const existing = !group.inferred && ((group.existingId && state.library.find(i => i.type === 'show' && i.id === group.existingId)) ||
+      findLibraryTitleMatch(state.library, 'show', group.show, group.year));
     shows.push({ group, existing, enriched: existing ? null : await enrichShow(group) });
     done++;
   }
@@ -128,18 +107,22 @@ function renderReview() {
   const review = [];
 
   movies.forEach((m, i) => {
-    const row = { kind: 'movie', i, title: m.existing?.title || cleanWiki(m.info?.title) || m.cand.title,
-      image: m.existing?.cover || m.info?.image || '',
-      sub: m.existing ? `Existing film · ${m.cand.rawName}` : (m.info ? 'Film' : `Film · ${m.cand.rawName}`),
+    const row = { kind: 'movie', i, title: m.existing?.title || m.info?.title || m.cand.title,
+      image: (m.existing && coverSrc(m.existing)) || m.info?.image || '',
+      sub: [m.existing ? 'Existing film' : 'Film', m.cand.year || m.info?.year, m.cand.rawName].filter(Boolean).join(' · '),
       matched: !!(m.existing || m.info) };
     (row.matched ? matched : review).push(row);
   });
   shows.forEach((s, i) => {
     const n = s.group.episodes.length;
     const row = { kind: 'show', i, title: s.existing?.title || s.enriched?.info?.title || s.group.show,
-      image: s.existing?.cover || s.enriched?.info?.image || '',
+      image: (s.existing && coverSrc(s.existing)) || s.enriched?.info?.image || '',
       sub: `${s.existing ? 'Existing series' : (s.enriched ? 'Series' : 'Series · ' + s.group.episodes[0].rawName)} · ${n} episode${n === 1 ? '' : 's'}`,
-      matched: !!(s.existing || s.enriched) };
+      matched: !s.group.inferred && !!(s.existing || s.enriched) };
+    if (s.group.inferred) row.sub = `Confirm Season 1 · ${n} numbered files`;
+    for (const file of s.group.episodes) {
+      if (file.episodeEnd) row.sub += ` · E${file.episode}–E${file.episodeEnd} in one file, linked at E${file.episode}`;
+    }
     (row.matched ? matched : review).push(row);
   });
 
@@ -175,20 +158,9 @@ function renderReview() {
 }
 
 /* ---- apply ---- */
-function seasonsFromTvmaze(seasons) {
-  return seasons.map(s => ({
-    name: s.name,
-    episodes: s.episodes.map(ep => ({
-      tvmazeId: ep.tvmazeId, season: ep.season, number: ep.number,
-      image: ep.image, title: ep.title, airdate: ep.airdate, subtitle: ep.subtitle, runtime: ep.runtime || null, link: '', localPath: ''
-    }))
-  }));
-}
-
 function placeEpisode(show, file) {
-  for (const se of show.seasons || [])
-    for (const ep of se.episodes || [])
-      if (+ep.season === file.season && +ep.number === file.episode) { ep.localPath = file.path; return; }
+  const match = findEpisode(show.seasons, file);
+  if (match) { match.localPath = file.path; return; }
   // no metadata episode matched — add a bare one under the right season
   show.seasons = show.seasons || [];
   let sb = show.seasons.find(se => new RegExp(`(^|\\D)0*${file.season}(\\D|$)`).test(se.name)
@@ -201,9 +173,9 @@ function placeEpisode(show, file) {
 
 function applyMovie(m, title) {
   const info = m.info;
-  const finalTitle = title || cleanWiki(info?.title) || m.cand.title;
+  const finalTitle = title || info?.title || m.cand.title;
   const existing = (m.existing && state.library.find(i => i.id === m.existing.id)) ||
-    findLibraryTitleMatch(state.library, 'movie', finalTitle);
+    findLibraryTitleMatch(state.library, 'movie', finalTitle, m.cand.year || info?.year);
   if (existing) {
     existing.localPath = m.cand.path;
     if (info?.image && !existing.cover) existing.cover = info.image;
@@ -212,7 +184,7 @@ function applyMovie(m, title) {
     return;
   }
   state.library.unshift({
-    id: uid(), type: 'movie', title: finalTitle,
+    id: uid(), type: 'movie', title: finalTitle, dates: info?.year || m.cand.year || '', imdbId: info?.imdbId || '',
     genre: (info?.genres || []).slice(0, 2).join(' · '),
     subtitle: info?.summary ? info.summary.slice(0, 180) : '', cover: info?.image || '',
     wikiTitle: info?.wikiTitle || '', localPath: m.cand.path, added: Date.now()
@@ -220,22 +192,24 @@ function applyMovie(m, title) {
 }
 
 function applyShow(s, title) {
+  // Editing a proposed name invalidates the old show's metadata.
+  if (title && s.enriched && mediaTitleKey(title) !== mediaTitleKey(s.enriched.info.title)) s.enriched = null;
   const info = s.enriched?.info;
   const finalTitle = title || info?.title || s.group.show;
   let show = (s.existing && state.library.find(i => i.id === s.existing.id)) ||
     state.library.find(i => i.type === 'show' && info && String(i.tvmazeId) === String(info.id)) ||
-    findLibraryTitleMatch(state.library, 'show', finalTitle);
+    findLibraryTitleMatch(state.library, 'show', finalTitle, s.group.year || info?.year);
   if (!show) {
     show = {
       id: uid(), type: 'show', title: finalTitle,
       genre: (info?.genres || []).slice(0, 2).join(' · '),
       subtitle: info?.summary ? info.summary.slice(0, 180) : '', cover: info?.image || '',
-      tvmazeId: info ? String(info.id) : '', dates: '', added: Date.now(),
-      seasons: s.enriched ? seasonsFromTvmaze(s.enriched.seasons) : []
+      tvmazeId: info ? String(info.id) : '', dates: formatShowDates(info) || s.group.year || '', added: Date.now(),
+      seasons: s.enriched ? s.enriched.seasons : []
     };
     state.library.unshift(show);
   } else if (!(show.seasons || []).length && s.enriched) {
-    show.seasons = seasonsFromTvmaze(s.enriched.seasons);
+    show.seasons = s.enriched.seasons;
   }
   for (const file of s.group.episodes) placeEpisode(show, file);
 }
@@ -248,6 +222,7 @@ function editCandidate(button) {
   const entry = kind === 'show' ? scanState.shows[i] : scanState.movies[i];
   const draft = { ...entry.draft, type: kind, title: input.value.trim() };
   if (!entry.draft) {
+    draft.dates = entry.cand?.year || entry.group?.year || '';
     if (kind === 'movie') draft.localPath = entry.cand.path;
     else for (const file of entry.group.episodes) placeEpisode(draft, file);
   }
@@ -276,7 +251,7 @@ function applyReview() {
     const i = +cb.dataset.i;
     const title = edits[`${cb.dataset.kind}:${i}`];
     const entry = cb.dataset.kind === 'movie' ? scanState.movies[i] : scanState.shows[i];
-    if (entry.draft && !findLibraryTitleMatch(state.library, cb.dataset.kind, title || entry.draft.title)) {
+    if (entry.draft && !findLibraryTitleMatch(state.library, cb.dataset.kind, title || entry.draft.title, releaseYear(entry.draft))) {
       state.library.unshift({ ...entry.draft, title: title || entry.draft.title });
     } else if (cb.dataset.kind === 'movie') applyMovie(entry, title);
     else applyShow(scanState.shows[i], title);

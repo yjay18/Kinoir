@@ -33,13 +33,6 @@ export function wikiGenres(description = '', extract = '') {
   return found.length ? found : null;
 }
 
-// Sharpest sensible poster. Wikimedia only serves fixed thumbnail widths, so ask for
-// the 960px step when the original is larger, else the original itself.
 export function wikiPoster(sum) {
-  const thumb = sum?.thumbnail?.source || '';
-  const orig = sum?.originalimage;
-  if (!orig?.source) return thumb;
-  if ((orig.width || 0) > 1200 && /\/\d+px-[^/]+$/.test(thumb))
-    return thumb.replace(/\/\d+px-([^/]+)$/, '/960px-$1');
-  return (orig.width || 0) <= 1200 ? orig.source : thumb;
+  return sum?.originalimage?.source || sum?.thumbnail?.source || '';
 }

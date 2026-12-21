@@ -1,6 +1,7 @@
 /* ================= Views & playback navigation ================= */
 import { state, store, saveLibrary, sampleItems, isAirClient } from './state.js';
 import { $, $$, esc, toast } from './dom.js';
+import { artworkFor, episodeImage, wideImage } from './artwork.js';
 import { coverSrc, gradientFor, coverHtml } from './covers.js';
 import { episodeCode, formatDate, formatShowDates, fillEpisodeGaps, reviewLink } from './format.js';
 import { itemText, itemCategories, CATEGORY_ORDER } from './taxonomy.js';
@@ -252,9 +253,11 @@ function groupedRowsHtml(items) {
 }
 
 function art(item, log, large = false) {
-  const frame = item.seasons?.[log?.s ?? 0]?.episodes?.[log?.e ?? 0]?.image;
-  const wide = large ? item.backdrop || frame : frame || item.backdrop;
-  const src = wide || coverSrc(item);
+  const entry = artworkFor(item);
+  const frame = episodeImage(item.seasons?.[log?.s ?? 0]?.episodes?.[log?.e ?? 0], entry, large);
+  const backdrop = wideImage(item, entry, large);
+  const wide = large ? backdrop || frame : frame || backdrop;
+  const src = wide || coverSrc(item, large);
   return `<span class="art${wide ? '' : ' poster-art'}" style="background:${gradientFor(item.title)}">
     ${src ? `<img src="${esc(src)}" alt="" ${large ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async" data-remove-on-error>` : ''}
     ${!wide ? `<span data-still="${esc(item.id)}"></span>` : ''}
@@ -270,7 +273,7 @@ function categoryRow(items) {
   }
   if (!genres.size) return '';
   const cards = [...genres].sort((a, b) => b[1].length - a[1].length).map(([label, titles]) => {
-    const item = titles.find(t => !used.has(t.id) && t.backdrop) || titles.find(t => !used.has(t.id)) || titles[0];
+    const item = titles.find(t => !used.has(t.id) && wideImage(t,artworkFor(t))) || titles.find(t => !used.has(t.id)) || titles[0];
     used.add(item.id);
     return `<button type="button" class="card landscape category focusable" data-genre="${esc(label)}">
       ${art(item)}<span>${esc(label)}</span></button>`;
@@ -593,6 +596,7 @@ function scrollActiveSeasonTab() {
 }
 
 function detailSeasonsHtml(item) {
+  const entry = artworkFor(item);
   if (item?.type !== 'show') return '';
   const seasons = item.seasons || [];
   const remembered = store.get('lastSeason', {});
@@ -632,11 +636,12 @@ function detailSeasonsHtml(item) {
           const available = isEpisodeAvailable(item, selectedSeason, ei);
           const code = episodeCode(item, selectedSeason, ei);
           const current = lastWatched?.s === selectedSeason && lastWatched?.e === ei;
+          const frame = episodeImage(ep, entry) || wideImage(item, entry);
           const time = (current && timeLeftLabel(lastWatched)) || formatRuntime(ep.runtime);
           return `<div class="ep-row ${current ? 'current' : ''} ${available ? '' : 'is-missing'} ${ep.watched ? 'is-watched' : ''}" data-episode-row>
             <button type="button" class="ep-btn focusable" data-play="${esc(item.id)}" data-s="${selectedSeason}" data-e="${ei}">
               <span class="episode-frame">
-                ${ep.image ? `<img loading="lazy" decoding="async" src="${esc(ep.image)}" alt="" data-remove-on-error>` : ''}
+                ${frame ? `<img loading="lazy" decoding="async" src="${esc(frame)}" alt="" data-remove-on-error>` : ''}
                 <span class="ep-play" ${available ? '' : 'hidden'}>${current ? '▶  Resume' : '▶'}</span>
                 <span class="ep-missing" ${available ? 'hidden' : ''}>Unavailable</span>
                 <span class="duration">${esc(time)}</span>

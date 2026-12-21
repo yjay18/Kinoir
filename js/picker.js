@@ -1,7 +1,7 @@
 /* Tonight's picks stay in memory when visiting a title or another view. */
 import { state, store, sampleItems, isAirClient } from './state.js';
 import { $, $$, esc } from './dom.js';
-import { gradientFor } from './covers.js';
+import { coverSrc, gradientFor } from './covers.js';
 import { enrichDetail, isScoring, llmStream, yearOf } from './ai.js';
 import { render } from './views.js';
 
@@ -50,9 +50,10 @@ function resetChat() {
 }
 
 function artHtml(item, lazy = false) {
+  const src = coverSrc(item, !lazy);
   return `<div class="pick-art" style="background:${esc(gradientFor(item.title))}">
     <span class="pick-monogram" aria-hidden="true">${esc((item.title || '?')[0])}</span>
-    ${item.cover ? `<img src="${esc(item.cover)}" alt="" draggable="false" ${lazy ? 'loading="lazy"' : ''}>` : ''}
+    ${src ? `<img src="${esc(src)}" alt="" draggable="false" ${lazy ? 'loading="lazy"' : ''}>` : ''}
   </div>`;
 }
 

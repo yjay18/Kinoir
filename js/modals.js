@@ -1,9 +1,11 @@
 /* ================= Modals (add / edit / settings / folder IO) ================= */
-import { state, store, saveLibrary, saveSettings, uid, UP_NEXT_DELAYS } from './state.js';
+import { state, isAirClient, store, saveLibrary, saveSettings, uid, UP_NEXT_DELAYS } from './state.js';
 import { $, $$, esc, toast } from './dom.js';
+import { managedCover, refreshArtwork } from './artwork.js';
+import { movieWarning, exactTitleKey as titleKey, releaseYear, mediaTitleKey, splitTitle } from './titlematch.js';
 import { coverFromFile } from './covers.js';
 import { formatShowDates } from './format.js';
-import { searchTVMaze, tvmazeShow, tvmazeEpisodes, wikiSummary, wikiLookup, withTimeout } from './metadata.js';
+import { lookupShow, tvmazeShow, tvmazeEpisodes, wikiSummary, lookupMovie, withTimeout } from './metadata.js';
 import { render, removeFromContinueWatching } from './views.js';
 import { syncSuggestionScopeUi } from './concierge.js';
 import { focusFirst } from './nav.js';
@@ -91,10 +93,6 @@ function episodeKey(ep, fallbackSeason, fallbackNumber) {
   return `${season}:${number}`;
 }
 
-function titleKey(title) {
-  return String(title || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-}
-
 function tvmazeShowRef(value) {
   const raw = String(value || '').trim();
   if (!raw) return '';
@@ -168,8 +166,11 @@ export function openAddModal(editId = null, review = null) {
   const item = editId ? state.library.find(i => i.id === editId) : review?.draft;
   if (review) onModalClose = review.restore;
   const type = item?.type || 'movie';
-  let currentTvmazeId = item?.tvmazeId || '';
-  let currentWikiTitle = item?.wikiTitle || '';
+  const currentTvmazeId = item?.tvmazeId || '';
+  const currentWikiTitle = item?.wikiTitle || '';
+  const warning = item && movieWarning(item);
+  let matchedMovie;
+  let automaticCover = !item?.customCover && managedCover(item?.cover) ? item?.cover : '';
   $('#modal-root').innerHTML = `
   <div class="modal-overlay" data-overlay>
     <form class="modal glass" id="add-form">
@@ -194,7 +195,7 @@ export function openAddModal(editId = null, review = null) {
           <div class="field"><label>Subtitle / description</label>
             <input id="f-subtitle" value="${esc(item?.subtitle || '')}" placeholder="A short tagline or synopsis"></div>
           <div class="field"><label>Dates</label>
-            <input id="f-dates" value="${esc(formatShowDates(item))}" placeholder="2020 - Running"></div>
+            <input id="f-dates" value="${esc(formatShowDates(item) || item?.year || '')}" placeholder="2020 - Running"></div>
         </div>
         <div class="field-row">
           <div class="field"><label for="f-by" id="f-by-label">${type === 'show' ? 'Created by' : 'Directed by'}</label>
@@ -213,8 +214,7 @@ export function openAddModal(editId = null, review = null) {
               ? 'Using uploaded cover ✓' : ''}</span>
           </div>
           <input type="file" id="f-cover-file" accept="image/*" hidden>
-          <div class="hint">Paste an image URL or upload a file — uploads are saved with your library
-            and included in exports. Leave blank for a generated cover.</div></div>
+          <div class="hint">Kinoir saves the full image on this Mac and includes a smaller copy in exports.</div></div>
 
         <div id="movie-fields" ${type === 'show' ? 'hidden' : ''}>
           <div class="field"><label>Wikipedia movie URL or page title</label>
@@ -285,7 +285,7 @@ export function openAddModal(editId = null, review = null) {
     if (e.target.closest('[data-remove-season]')) e.target.closest('.season-editor').remove();
   });
 
-  let pendingCover = null;                             // uploaded file as data-URL
+  let pendingCover, pendingOriginal;
   const keepUploaded = item?.cover?.startsWith('data:') ? item.cover : null;
 
   // local file picker (Electron only)
@@ -315,7 +315,14 @@ export function openAddModal(editId = null, review = null) {
     if (!file) return;
     try {
       pendingCover = await coverFromFile(file);
-      $('#cover-status').textContent = `${file.name} attached ✓`;
+      pendingOriginal = null;
+      if (!isAirClient && file.size <= 16 * 1024 * 1024) {
+        const res = await fetch('/api/artwork/upload',{method:'POST',body:file}).catch(() => null);
+        if (res?.ok) pendingOriginal = await res.json();
+      }
+      if (!form.isConnected) return;
+      $('#cover-status').textContent = pendingOriginal
+        ? `${file.name} · ${pendingOriginal.width} × ${pendingOriginal.height}` : `${file.name} · portable copy only`;
     } catch { toast('Could not read that image'); }
   });
 
@@ -335,7 +342,7 @@ export function openAddModal(editId = null, review = null) {
       $('#f-wiki').focus();
       return;
     }
-    if (!q && !exactTvmazeId && !exactWikiTitle && !(curType === 'show' && currentTvmazeId)) {
+    if (!q && !exactTvmazeId && !exactWikiTitle) {
       toast(curType === 'show'
         ? 'Type a title or paste a TVMaze show URL'
         : 'Type a title or paste a Wikipedia movie URL');
@@ -347,34 +354,33 @@ export function openAddModal(editId = null, review = null) {
       ? '✦ Refreshing from TVMaze…'
       : '✦ Searching the web…';
     try {
-      let info = null;
-      if (curType === 'show' && exactTvmazeId)
-        info = await withTimeout(tvmazeShow(exactTvmazeId));
-      if (curType === 'show' && !info && currentTvmazeId)
-        info = await withTimeout(tvmazeShow(currentTvmazeId));
-      if (curType === 'show' && !info) info = (await withTimeout(searchTVMaze(q)))[0];
-      if (curType === 'movie' && exactWikiTitle)
-        info = await withTimeout(wikiSummary(exactWikiTitle));
-      if (!info) info = await withTimeout(wikiLookup(curType === 'movie' ? `${q} (film)` : q));
+      const year = splitTitle(q).year || releaseYear({dates:$('#f-dates').value});
+      const usePage = exactWikiTitle && !(warning && exactWikiTitle === currentWikiTitle && q);
+      const lookup = curType === 'show'
+        ? (exactTvmazeId ? tvmazeShow(exactTvmazeId) : lookupShow(q,year))
+        : (usePage ? wikiSummary(exactWikiTitle) : lookupMovie(q,year,item?.runtime));
+      const info = await withTimeout(lookup, 8000);
       if (!form.isConnected) return;
-      if (!info || (!info.id && !info.summary && !info.image)) throw 0;
-      if (info.id) {
-        currentTvmazeId = String(info.id);
-        if (curType === 'show') $('#f-tvmaze').value = currentTvmazeId;
+      if (!info) throw new Error('No clear match');
+      if (curType === 'show') $('#f-tvmaze').value = String(info.id);
+      else {
+        matchedMovie = info;
+        $('#f-wiki').value = info.wikiTitle || '';
+        if (info.year) $('#f-dates').value = info.year;
       }
-      if (info.wikiTitle) {
-        currentWikiTitle = info.wikiTitle;
-        if (curType === 'movie') $('#f-wiki').value = currentWikiTitle;
-      }
-      if (info.title && !$('#f-title').value.trim()) $('#f-title').value = info.title;
-      if (info.genres?.length && !$('#f-genre').value)
+      if (info.title && (!q || warning || mediaTitleKey(q) === mediaTitleKey(info.title)))
+        $('#f-title').value = info.title;
+      if (info.genres?.length && (!$('#f-genre').value || (warning && $('#f-genre').value === item.genre)))
         $('#f-genre').value = info.genres.slice(0, 2).join(' · ');
-      if (info.summary && !$('#f-subtitle').value)
+      if (info.summary && (!$('#f-subtitle').value || (warning && $('#f-subtitle').value === item.subtitle)))
         $('#f-subtitle').value = info.summary.slice(0, 180);
       if (curType === 'show' && formatShowDates(info))
         $('#f-dates').value = formatShowDates(info);
-      if (info.image && !$('#f-cover').value.trim() && !pendingCover)
+      const previous = $('#f-cover').value.trim();
+      if (info.image && (!previous || previous === automaticCover) && !pendingCover && !keepUploaded) {
+        automaticCover = info.image;
         $('#f-cover').value = info.image;
+      }
 
       let epCount = 0;
       if (curType === 'show' && info.id) {           // fill every episode title too
@@ -394,7 +400,7 @@ export function openAddModal(editId = null, review = null) {
       } else {
         toast('Details filled from the web ✓');
       }
-    } catch { toast('Nothing found — check the spelling'); }
+    } catch { toast('No clear match. Try adding the release year or an exact page.'); }
     btn.disabled = false; btn.textContent = '✦ Auto-fill / refresh details from the web';
   });
 
@@ -412,15 +418,20 @@ export function openAddModal(editId = null, review = null) {
       [curType === 'show' ? 'creator' : 'director']: $('#f-by').value.trim(),
       cast: $('#f-cast').value.split(',').map(name => name.trim()).filter(Boolean),
       cover: pendingCover || coverUrl || keepUploaded || '',
+      customCover: Boolean(pendingCover || (coverUrl ? coverUrl !== automaticCover : keepUploaded)),
+      hdCover: pendingCover ? pendingOriginal : (keepUploaded && !coverUrl ? item.hdCover : undefined),
       added: item?.added || Date.now()
     };
     if (!data.title) return;
     if (curType === 'movie') {
-      data.wikiTitle = wikiPageRef($('#f-wiki').value) || currentWikiTitle || item?.wikiTitle || '';
+      data.wikiTitle = wikiPageRef($('#f-wiki').value) || '';
+      const film = matchedMovie || item;
+      data.imdbId = film?.imdbId && !data.wikiTitle && mediaTitleKey(data.title) === mediaTitleKey(film.title)
+        && (!releaseYear(film) || !data.dates || releaseYear(film) === releaseYear(data)) ? film.imdbId : '';
       data.link = $('#f-link').value.trim();
       if (localPath) data.localPath = localPath;
     } else {
-      data.tvmazeId = tvmazeShowRef($('#f-tvmaze').value) || currentTvmazeId || item?.tvmazeId || '';
+      data.tvmazeId = tvmazeShowRef($('#f-tvmaze').value) || '';
       data.seasons = $$('.season-editor', form).map((se, si) => {
         const fallbackSeason = seasonNumberFromEditor(se, si + 1);
         return {
@@ -463,6 +474,13 @@ export function openAddModal(editId = null, review = null) {
         return old ? { ...old, ...ep } : ep;
       });
     }
+    if (matchedMovie && data.imdbId && data.imdbId !== item?.imdbId) {
+      delete data.aiSummary;
+      delete data.rt;
+      delete data.ollamaTags;
+    }
+    if (curType === 'movie') delete data.tvmazeId;
+    else { delete data.imdbId; delete data.wikiTitle; }
     if (review) {
       review.save(data);
       closeModal();
@@ -606,10 +624,11 @@ export function openSettings() {
           <div id="media-roots" class="media-roots"></div>
           <div class="hint">Drop movies/shows into the app's <b>Media/</b> folder, or add any
             folder on your Mac, including a Google Drive folder. Press <b>Scan</b> after adding or
-            moving files: it reads the names, matches TVMaze / Wikipedia, adds new titles and
+            moving files: it reads the names, looks up shows and films, adds new titles and
             relinks moved ones — asking you to confirm anything it can't identify.</div></div>
         <div class="field"><label>Library health</label>
           <div class="component-actions">
+            <button type="button" class="pill-btn small" id="btn-artwork" ${isAirClient ? 'hidden' : ''}>Refresh artwork</button>
             <button type="button" class="pill-btn small" id="btn-cleanup">Find duplicates, wrong matches &amp; missing episodes</button>
           </div></div>
         <div class="field"><label>Continue Watching</label>
@@ -943,6 +962,16 @@ export function openSettings() {
     }
   });
   $('#btn-scan').addEventListener('click', () => openScanFlow());
+  $('#btn-artwork').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.textContent = 'Refreshing artwork…';
+    try {
+      await refreshArtwork(true);
+      toast('Artwork check complete');
+    } catch { toast('Could not refresh artwork on this device'); }
+    finally { button.disabled = false; button.textContent = 'Refresh artwork'; }
+  });
   $('#btn-cleanup').addEventListener('click', () => openCleanup());
 
   // populate the model picker with whatever Ollama models are installed

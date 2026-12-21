@@ -2,6 +2,7 @@
    The server decides which provider runs (API key first, else Ollama). */
 
 import { state, saveLibrary, isAirClient } from './state.js';
+import { releaseYear as yearOf } from './titlematch.js';
 import { generateOllamaTags } from './taxonomy.js';
 
 /* Stream a chat through /api/concierge (Ollama-style NDJSON), calling onToken per
@@ -51,8 +52,7 @@ export async function llmJson(prompt) {
   try { return m ? JSON.parse(m[0]) : null; } catch { return null; }
 }
 
-export const yearOf = item => (String(item.dates || '') + ' ' + String(item.subtitle || ''))
-  .match(/\b(19|20)\d{2}\b/)?.[0] || '';
+export { yearOf };
 
 async function summarize(item) {
   const text = await llmComplete(
@@ -84,7 +84,7 @@ export async function refreshScores(item) {
   if (!item || isAirClient || scoring.has(item.id)) return false;
   scoring.add(item.id);
   try {
-    const scores = await fetchScores(item);
+    const scores = await fetchScores(item).catch(() => undefined);
     if (scores === undefined) return false;
     item.rt = { ...(scores || {}), checked: Date.now() };   // remember misses too, so we don't re-pay
     saveLibrary();

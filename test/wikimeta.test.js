@@ -15,7 +15,7 @@ test('genres come from the lead sentence, not the plot', () => {
 test('poster prefers a sharper image without exceeding the original', () => {
   const thumb = 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/P.jpg/330px-P.jpg';
   assert.equal(wikiPoster({ thumbnail: { source: thumb }, originalimage: { source: 'o.jpg', width: 4000 } }),
-    'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/P.jpg/960px-P.jpg');
+    'o.jpg');
   assert.equal(wikiPoster({ thumbnail: { source: thumb }, originalimage: { source: 'o.jpg', width: 800 } }), 'o.jpg');
   assert.equal(wikiPoster({ thumbnail: { source: thumb } }), thumb);
   assert.equal(wikiPoster({}), '');

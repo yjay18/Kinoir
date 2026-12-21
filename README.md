@@ -29,10 +29,38 @@ release binaries are not stored in the Pages site.
 - Optional Whisper subtitle generation.
 - Paired, read-only Kinoir Air streaming on the local network.
 
-The core app does not require an account or paid API. Metadata lookup uses
-TVMaze and Wikipedia. Opening a show with a TVMaze ID can fill missing episode
-details. Edit a title to add wide artwork, credits or a synopsis. Outside-library
-search can use a Brave Search key.
+The core app does not require an account or paid API. Edit a title to add
+wide artwork, credits or a synopsis. Outside-library search can use a Brave
+Search key.
+
+### Title matching and HD artwork
+
+**Scan media folders** recognises release names, season folders, specials and
+numbered files. Existing links can identify a show's other episodes. Check the
+proposed season for folders with only numbered videos. A two-episode file is
+linked at its first episode so playback won't repeat it. For remakes, include
+the release year in parentheses or use the Dates field. A TVmaze show ID or
+exact Wikipedia page overrides the title search. Tied matches need review.
+Library health flags franchise summaries, ambiguous articles and short-film
+descriptions that conflict with a feature-length file. Review a flagged title
+and use Auto-fill to retry a search with its saved runtime before saving.
+
+The Mac looks up clean titles, years and public IDs through TVmaze, Wikipedia,
+Wikidata and Cinemeta. A known runtime can help distinguish editions. The
+artwork service never sends video files or local paths to image providers.
+TVmaze and MetaHub provide posters, wide backdrops and episode stills. Alternate
+episode images from TMDB are used only when both catalogues agree on the
+series, episode title and number. The Mac
+saves full-size images separately from the library and generates smaller WebP
+copies for scrolling and Air. Image quality depends on the available source.
+Missing stills fall back to the show's backdrop. Custom covers take priority.
+
+New and existing matched titles are checked after a library save, including at
+startup. Use **Settings → Library health → Refresh artwork** to recheck sooner.
+A refresh reuses saved images and leaves watch history and media links alone.
+Uploaded JPEG, PNG and WebP covers up to 16 MiB and 36 megapixels have a
+full-resolution local copy. An exported JSON library includes the portable
+cover, so copy the artwork folder as well to transfer the originals.
 
 ## Run from source
 
@@ -183,6 +211,7 @@ Kinoir/
 └── library/
     ├── library.json
     ├── watch.json             # optional, personal
+    ├── artwork/               # original images, card images and index.json
     ├── previews.jsonl         # generated mapping
     └── previews/              # generated clips
 ```
@@ -195,7 +224,7 @@ Local paths are never included in Kinoir Air library responses. Removing a
 video does not remove its metadata, cover, watch history, or preview. The app
 shows the title as unavailable and offers a relink workflow.
 
-Do not commit personal `library.json`, `watch.json`, or generated preview files.
+Do not commit personal `library.json`, `watch.json`, generated artwork or preview files.
 
 ## Kinoir Air
 
