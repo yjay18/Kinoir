@@ -36,7 +36,7 @@ jobs:
           cp -R docs/. _site/
           KINOIR_REPO_NAME="${GITHUB_REPOSITORY#*/}"
           KINOIR_PAGES_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${KINOIR_REPO_NAME}"
-          sed -i "s|https://yjay18.github.io/Kinoir|${KINOIR_PAGES_URL}|g" _site/robots.txt _site/sitemap.xml
+          sed -i "s|https://yjay18.github.io/Kinoir|${KINOIR_PAGES_URL}|g" _site/robots.txt _site/sitemap.xml _site/index.html _site/404.html
 
       - name: Upload static website
         uses: actions/upload-pages-artifact@v4

@@ -1,25 +1,23 @@
 <!doctype html>
-<html lang="en" data-site-theme="graphite">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#090b0e">
+  <meta name="theme-color" content="#04080e">
   <meta name="description" content="Kinoir indexes movies and shows stored locally or in cloud storage, automatically fills in details and covers, generates previews, and features an onboard local AI to chat for recommendations.">
   <meta property="og:type" content="website">
+  <meta property="og:url" content="https://yjay18.github.io/Kinoir/">
   <meta property="og:title" content="Kinoir">
   <meta property="og:description" content="A local-first media library for files on your Mac and in cloud storage. Open source and account-free.">
-  <meta property="og:image" content="social-card.svg">
+  <meta property="og:image" content="https://yjay18.github.io/Kinoir/social-card.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Your films. Your files. The words stand in a misty blue forest above a row of film pictures.">
   <meta name="twitter:card" content="summary_large_image">
   <title>Kinoir</title>
-  <script>
-    try {
-      const theme = localStorage.getItem('kinoir-site-theme');
-      if (['aurora', 'ember', 'ocean', 'graphite', 'daylight'].includes(theme)) {
-        document.documentElement.dataset.siteTheme = theme;
-      }
-    } catch {}
-  </script>
-  <link rel="icon" href="logo.png" type="image/png">
+  <link rel="canonical" href="https://yjay18.github.io/Kinoir/">
+  <link rel="icon" href="icons/kinoir-64.png" type="image/png">
+  <link rel="apple-touch-icon" href="icons/kinoir-180.png">
   <link rel="manifest" href="site.webmanifest">
   <link rel="stylesheet" href="styles.css">
   <script src="script.js" defer></script>
@@ -28,308 +26,278 @@
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
 
-  <div class="ambient" aria-hidden="true">
-    <span class="orb orb-one"></span>
-    <span class="orb orb-two"></span>
-    <span class="orb orb-three"></span>
-    <span class="grain"></span>
-  </div>
-
-  <header class="site-header glass">
-    <a class="wordmark" href="#top" aria-label="Kinoir home">
-      <span>Ki<span>noir</span></span>
-    </a>
-    <button class="menu-button" type="button" aria-expanded="false" aria-controls="site-nav" aria-label="Open navigation">
-      <span></span><span></span>
-    </button>
-    <nav id="site-nav" class="site-nav" aria-label="Primary navigation">
+  <header class="bar">
+    <a class="wordmark" href="#top">Kinoir</a>
+    <nav id="menu" popover aria-label="Main">
       <a href="#features">Features</a>
       <a href="#privacy">Privacy</a>
       <a href="#faq">FAQ</a>
       <a href="#open-source">Open source</a>
-      <a class="github-link" data-github-link href="https://github.com/yjay18/Kinoir">GitHub</a>
-      <a class="button button-small button-accent" href="#download">Download</a>
+      <a href="https://github.com/yjay18/Kinoir">GitHub</a>
     </nav>
+    <a class="go" href="#download"><i class="disc"></i>Download</a>
+    <button class="menu-button" type="button" popovertarget="menu" aria-label="Menu"></button>
   </header>
 
   <main id="main">
-    <section class="hero section" id="top">
-      <div class="hero-copy reveal">
-        <p class="eyebrow">A media library for macOS</p>
-        <h1>Your films.<br><span>Your files.</span></h1>
-        <p class="hero-lede">Kinoir indexes movies and shows stored locally or in cloud storage, automatically fills in details and covers, generates previews, and features an onboard local AI to chat for recommendations.</p>
-        <div class="hero-actions">
-          <a class="button button-accent download-action" data-download="arm64" href="https://github.com/yjay18/Kinoir/releases/latest">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 20h14"/></svg>
-            <span><small>Download for</small>Apple Silicon</span>
-          </a>
-          <a class="button download-action" data-download="x64" href="https://github.com/yjay18/Kinoir/releases/latest">
-            <span><small>Download for</small>Intel</span>
-          </a>
-        </div>
-        <p class="compatibility"><span class="status-dot"></span> macOS 12 or newer <i></i> Local-first <i></i> MIT licensed</p>
+    <section class="hero" id="top">
+      <picture>
+        <source media="(max-width: 47.99rem)" srcset="assets/forest-small.webp" width="1110" height="1287">
+        <img src="assets/forest.webp" width="2560" height="1072" alt="" fetchpriority="high">
+      </picture>
+      <div class="hero-text">
+        <h1>Your films. <br>Your files.</h1>
+        <p>Kinoir turns the movies and shows on your Mac or Google Drive into one library, with a player built in.</p>
+        <a class="go" href="#download"><i class="disc"></i><span>Download <small>Free, for macOS 12 or later</small></span></a>
       </div>
+      <img class="continue" src="assets/continue.webp" width="2880" height="380"
+        alt="Continue watching in Kinoir. Seven titles side by side, each picture as wide as the time left in it.">
+    </section>
 
-      <div class="hero-stage reveal">
-        <div class="app-window glass">
-          <div class="window-chrome">
-            <div class="traffic-lights" aria-hidden="true"><i></i><i></i><i></i></div>
-            <span>Kinoir</span>
-          </div>
-          <div class="app-canvas app-screenshot">
-            <img src="assets/kinoir-home.webp" width="1800" height="1175"
-              alt="Kinoir showing a featured movie and a personal media library" fetchpriority="high">
-          </div>
+    <section class="files" id="features">
+      <div class="files-head">
+        <h2>Every file becomes a film.</h2>
+        <p>Kinoir reads the title and year from the file name, then finds the story, the running time and a wide picture.</p>
+      </div>
+      <div class="stage">
+        <div class="stage-art">
+          <img src="assets/nosferatu.webp" width="1920" height="1080" alt="" loading="lazy">
+          <img src="assets/general.webp" width="1920" height="1080" alt="" loading="lazy">
+          <img src="assets/caligari.webp" width="1920" height="1080" alt="" loading="lazy">
+          <img src="assets/souls.webp" width="1920" height="1080" alt="" loading="lazy">
+          <img src="assets/sherlock.webp" width="1920" height="1081" alt="" loading="lazy">
         </div>
+        <fieldset>
+          <legend class="sr-only">Choose a file to see its film</legend>
+          <div class="file">
+            <label><input type="radio" name="file" checked>NOSFERATU [1922] 1080p.mkv</label>
+            <div class="film">
+              <h3>Nosferatu</h3>
+              <p>1922, 1h 34m</p>
+              <p>A clerk travels to the Carpathians to sell a house, and his client follows him home.</p>
+            </div>
+          </div>
+          <div class="file">
+            <label><input type="radio" name="file">the.general.1926.1080p.mkv</label>
+            <div class="film">
+              <h3>The General</h3>
+              <p>1926, 1h 16m</p>
+              <p>A railway engineer sets off alone after the spies who stole his locomotive.</p>
+            </div>
+          </div>
+          <div class="file">
+            <label><input type="radio" name="file">The_Cabinet_of_Dr_Caligari_1920.mkv</label>
+            <div class="film">
+              <h3>The Cabinet of Dr. Caligari</h3>
+              <p>1920, 1h 15m</p>
+              <p>A showman at a small-town fair keeps a sleepwalker who seems to know when people will die.</p>
+            </div>
+          </div>
+          <div class="file">
+            <label><input type="radio" name="file">carnival_of_souls_1962.mp4</label>
+            <div class="film">
+              <h3>Carnival of Souls</h3>
+              <p>1962, 1h 18m</p>
+              <p>A church organist survives a car crash and is drawn to an abandoned pavilion by the lake.</p>
+            </div>
+          </div>
+          <div class="file">
+            <label><input type="radio" name="file">Sherlock.Jr.1924.mp4</label>
+            <div class="film">
+              <h3>Sherlock Jr.</h3>
+              <p>1924, 45 min</p>
+              <p>A cinema projectionist falls asleep and walks into the film he is showing.</p>
+            </div>
+          </div>
+        </fieldset>
+      </div>
+      <div class="steps" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    </section>
+
+    <section class="episodes">
+      <div class="text">
+        <h2>Every episode in one strip.</h2>
+        <p>Each episode gets its own picture and a short description. A&nbsp;white line marks the minute where you stopped.</p>
+      </div>
+      <div class="pan" tabindex="0" role="region" aria-label="Eleven episodes of Apollo in Kinoir, scroll sideways">
+        <img src="assets/episodes.webp" width="4800" height="740" loading="lazy"
+          alt="The eleven episodes of Apollo side by side, from The Flight of Apollo 7 to On the Shoulders of Giants. A white line in the fifth picture says You stopped here.">
       </div>
     </section>
 
-    <section class="film section" id="film">
-      <div class="section-heading reveal">
-        <p class="eyebrow">See Kinoir</p>
-        <h2>Your library, in motion.</h2>
-        <p>A quick look at browsing, offline semantic search, and the local AI Concierge.</p>
+    <section class="channels">
+      <div class="text">
+        <h2>Your library as live television.</h2>
+        <p>Channels builds a schedule from the films and shows you own. Join one halfway through, or start it from the beginning.</p>
+        <p>Point Kinoir at a folder of your own clips and they become the ad breaks.</p>
       </div>
-      <figure class="film-frame glass reveal">
-        <video controls playsinline preload="metadata" poster="assets/kinoir-launch.jpg"
-          aria-describedby="film-caption">
-          <source src="assets/kinoir-launch.mp4" type="video/mp4">
-          Your browser cannot play this video. <a href="assets/kinoir-launch.mp4">Download the Kinoir film</a> instead.
+      <div class="pan" tabindex="0" role="region" aria-label="The Channels guide in Kinoir, scroll sideways">
+        <img src="assets/guide.webp" width="2784" height="844" loading="lazy"
+          alt="A television guide with five channels: Silent cinema, After midnight, To the Moon, Short films and Kinoir. A white line marks 22:05, three minutes into The Cabinet of Dr. Caligari.">
+      </div>
+    </section>
+
+    <section class="player" id="film">
+      <figure>
+        <video muted loop playsinline preload="none" width="1920" height="1072" poster="assets/player.webp"
+          aria-label="Kinoir’s player showing the short film Charge. An old man and a robot sit by a fire, and the timeline below them is drawn in the film’s colours.">
+          <source src="assets/player-small.mp4" type="video/mp4" media="(max-width: 47.99rem)">
+          <source src="assets/player.mp4" type="video/mp4">
         </video>
-        <figcaption id="film-caption">
-          <span>A 20-second tour of Kinoir.</span>
-          <span>Music and interface sounds</span>
-        </figcaption>
+        <button type="button" class="clip-button">Play clip</button>
       </figure>
-    </section>
-
-    <section class="download-section section" id="download">
-      <div class="section-heading reveal">
-        <p class="eyebrow">Download</p>
-        <h2>Pick the right build.</h2>
-      </div>
-      <div class="download-grid">
-        <article class="download-card glass reveal">
-          <div class="chip-icon chip-silicon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" class="brand-vendor-icon apple-vendor-icon" aria-hidden="true" fill="currentColor"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.32c.67-.82 1.13-1.97.99-3.12-1 .04-2.17.67-2.88 1.49-.6.69-1.13 1.83-.98 2.96 1.12.09 2.21-.51 2.87-1.33z"/></svg>
-          </div>
-          <div class="download-card-copy">
-            <p class="recommended">Recommended</p>
-            <h3>Apple Silicon</h3>
-            <p>For Macs with an M1, M2, M3, M4, or newer Apple chip.</p>
-          </div>
-          <a class="button button-accent download-action" data-download="arm64" href="https://github.com/yjay18/Kinoir/releases/latest">Download <span>↓</span></a>
-          <small class="asset-meta" data-asset-meta="arm64">Checking the latest release…</small>
-        </article>
-        <article class="download-card glass reveal">
-          <div class="chip-icon chip-intel" aria-hidden="true">
-            <svg viewBox="0 0 24 24" class="brand-vendor-icon intel-vendor-icon" aria-hidden="true" fill="currentColor"><path d="M20.42 7.345v9.18h1.651v-9.18zM0 7.475v1.737h1.737V7.474zm9.78.352v6.053c0 .513.044.945.13 1.292.087.34.235.618.44.828.203.21.475.359.803.451.334.093.754.136 1.255.136h.216v-1.533c-.24 0-.445-.012-.593-.037a.672.672 0 0 1-.39-.173.693.693 0 0 1-.173-.377 4.002 4.002 0 0 1-.037-.606v-2.182h1.193v-1.416h-1.193V7.827zm-3.505 2.312c-.396 0-.76.08-1.082.241-.327.161-.6.384-.822.668l-.087.117v-.902H2.658v6.256h1.639v-3.214c.018-.588.16-1.02.433-1.299.29-.297.642-.445 1.044-.445.476 0 .841.149 1.082.433.235.284.359.686.359 1.2v3.324h1.663V12.97c.006-.89-.229-1.595-.686-2.09-.458-.495-1.1-.742-1.917-.742zm10.065.006a3.252 3.252 0 0 0-2.306.946c-.29.29-.525.637-.692 1.033a3.145 3.145 0 0 0-.254 1.273c0 .452.08.878.241 1.274.161.395.39.742.674 1.032.284.29.637.526 1.045.693.408.173.86.26 1.342.26 1.397 0 2.262-.637 2.782-1.23l-1.187-.904c-.248.297-.841.699-1.583.699-.464 0-.847-.105-1.138-.321a1.588 1.588 0 0 1-.593-.872l-.019-.056h4.915v-.587c0-.451-.08-.872-.235-1.267a3.393 3.393 0 0 0-.661-1.033 3.013 3.013 0 0 0-1.02-.692 3.345 3.345 0 0 0-1.311-.248zm-16.297.118v6.256h1.651v-6.256zm16.278 1.286c1.132 0 1.664.797 1.664 1.255l-3.32.006c0-.458.525-1.255 1.656-1.261zm7.073 3.814a.606.606 0 0 0-.606.606.606.606 0 0 0 .606.606.606.606 0 0 0 .606-.606.606.606 0 0 0-.606-.606zm-.008.105a.5.5 0 0 1 .002 0 .5.5 0 0 1 .5.501.5.5 0 0 1-.5.5.5.5 0 0 1-.5-.5.5.5 0 0 1 .498-.5zm-.233.155v.699h.13v-.285h.093l.173.285h.136l-.18-.297a.191.191 0 0 0 .118-.056c.03-.03.05-.074.05-.136 0-.068-.02-.117-.063-.154-.037-.038-.105-.056-.185-.056zm.13.099h.154c.019 0 .037.006.056.012a.064.064 0 0 1 .037.031c.013.013.012.031.012.056a.124.124 0 0 1-.012.055.164.164 0 0 1-.037.031c-.019.006-.037.013-.056.013h-.154Z"/></svg>
-          </div>
-          <div class="download-card-copy">
-            <p class="recommended quiet">Legacy Macs</p>
-            <h3>Intel</h3>
-            <p>For Mac computers with an Intel processor.</p>
-          </div>
-          <a class="button download-action" data-download="x64" href="https://github.com/yjay18/Kinoir/releases/latest">Download <span>↓</span></a>
-          <small class="asset-meta" data-asset-meta="x64">Checking the latest release…</small>
-        </article>
-      </div>
-      <div class="download-notes reveal">
-        <p><span>?</span><b>Not sure?</b> Open Apple menu → About This Mac and check the Chip or Processor field.</p>
-        <div><span data-release-version>Latest release</span><i></i><a data-release-notes href="https://github.com/yjay18/Kinoir/releases/latest">Release notes</a><i></i><span>macOS 12+</span></div>
-      </div>
-    </section>
-
-    <section class="features section" id="features">
-      <div class="section-heading reveal">
-        <p class="eyebrow">What it does</p>
-        <h2>A front end for the collection you already have.</h2>
-      </div>
-
-      <div class="bento-grid">
-        <article class="feature-card feature-library glass reveal">
-          <div class="feature-copy">
-            <span class="line-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6.5h16v13H4zM7 3.5h10M8 10h8M8 14h5"/></svg></span>
-            <h3>Local files and cloud storage, together.</h3>
-            <p>Movies and episodic shows share one library, wherever the source happens to live.</p>
-          </div>
-          <div class="feature-screenshot library-screenshot" aria-hidden="true">
-            <img src="assets/kinoir-library.webp" width="1800" height="1175" alt="" loading="lazy">
-          </div>
-        </article>
-
-        <article class="feature-card feature-search glass reveal">
-          <div class="feature-copy">
-            <span class="line-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg></span>
-            <h3>Search the way you remember.</h3>
-            <p>Use a title, subject, tone, genre, or a half-remembered detail. Search works offline.</p>
-          </div>
-          <div class="semantic-search glass-inset" aria-hidden="true">
-            <span>⌕</span><b>quiet science fiction</b><kbd>/</kbd>
-          </div>
-          <div class="search-results" aria-hidden="true"><i>atmospheric</i><i>slow burn</i><i>space</i></div>
-        </article>
-
-        <article class="feature-card feature-ai glass reveal">
-          <div class="ai-screenshot" aria-hidden="true">
-            <img src="assets/kinoir-concierge.webp" width="760" height="1506" alt="" loading="lazy">
-          </div>
-          <div class="feature-copy">
-            <span class="line-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 1.3 5.7L19 10l-5.7 1.3L12 17l-1.3-5.7L5 10l5.7-1.3L12 3Z"/></svg></span>
-            <h3>Ask your own library.</h3>
-            <p>Use Ollama, Gemini, Claude or OpenAI for Concierge. Choose a separate model for Ask the Film.</p>
-          </div>
-        </article>
-
-        <article class="feature-card feature-preview glass reveal">
-          <div class="preview-frame real-preview" aria-hidden="true">
-            <img src="assets/kinoir-library.webp" width="1800" height="1175" alt="" loading="lazy">
-          </div>
-          <div class="feature-copy">
-            <span class="line-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4z"/><path d="m10 9 5 3-5 3V9Z"/></svg></span>
-            <h3>Keep the preview.</h3>
-            <p>Choose Preview to watch a ten-second clip at up to 1080p. The artwork stays still while you browse.</p>
-          </div>
-        </article>
-
-        <article class="feature-card feature-air glass reveal">
-          <div class="air-visual" aria-hidden="true">
-            <div class="phone"><span></span><i></i><b>Ki<span>noir</span></b></div>
-            <svg viewBox="0 0 120 70"><path d="M10 62C25 20 93 13 110 55"/><path d="M23 64c15-28 62-33 76-4"/><path d="M39 65c12-15 35-18 49-2"/></svg>
-          </div>
-          <div class="feature-copy">
-            <span class="line-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5a10 10 0 0 1 14 0M8 15.5a6 6 0 0 1 8 0M11 19h2"/></svg></span>
-            <h3>Browse from the sofa.</h3>
-            <p>Pair a phone on your local network to watch, control the Mac player or follow subtitles. You choose its permissions.</p>
-          </div>
-        </article>
-      </div>
-    </section>
-
-    <section class="themes section" id="themes">
-      <div class="section-heading reveal">
-        <p class="eyebrow">Appearance</p>
-      </div>
-      <div class="theme-showcase glass reveal" data-theme-demo="graphite">
-        <div class="theme-preview real-settings-preview">
-          <span class="theme-preview-orb one"></span><span class="theme-preview-orb two"></span>
-          <img src="assets/kinoir-settings.webp" width="1800" height="1175"
-            alt="Kinoir Settings showing appearance themes and optional local components" loading="lazy">
+      <div class="player-text">
+        <div class="text">
+          <h2>A timeline in the film’s own colours.</h2>
+          <p>Lamp, the built-in player, draws a film on your Mac as a strip of its colours, so a scene is easy to find again.</p>
         </div>
-        <div class="theme-picker" role="radiogroup" aria-label="Change the website theme">
-          <button type="button" role="radio" aria-checked="false" data-theme-choice="aurora"><i><b></b><b></b><b></b></i><span>Aurora<small>Purple and cyan glow</small></span><em>✓</em></button>
-          <button type="button" role="radio" aria-checked="false" data-theme-choice="ember"><i><b></b><b></b><b></b></i><span>Ember<small>Warm amber and coral</small></span><em>✓</em></button>
-          <button type="button" role="radio" aria-checked="false" data-theme-choice="ocean"><i><b></b><b></b><b></b></i><span>Ocean<small>Deep blue and teal</small></span><em>✓</em></button>
-          <button class="active" type="button" role="radio" aria-checked="true" data-theme-choice="graphite"><i><b></b><b></b><b></b></i><span>Graphite<small>Quiet, neutral contrast</small></span><em>✓</em></button>
-          <button type="button" role="radio" aria-checked="false" data-theme-choice="daylight"><i><b></b><b></b><b></b></i><span>Daylight<small>Bright, soft glass</small></span><em>✓</em></button>
-        </div>
-      </div>
-    </section>
-
-    <section class="privacy section" id="privacy">
-      <div class="privacy-panel glass reveal">
-        <div class="privacy-copy">
-          <p class="eyebrow">Local-first</p>
-          <h2>No service in the middle.</h2>
-          <p>There is no Kinoir account. Browsing history, semantic search, playback state, and your library database stay on your Mac.</p>
-          <p class="fine-print">Cloud playback and optional metadata or Brave Search features connect only when you choose to use them.</p>
-        </div>
-        <div class="privacy-points">
-          <div><span class="privacy-check">✓</span><p><b>No Kinoir account</b><small>Open the app and add your library.</small></p></div>
-          <div><span class="privacy-check">✓</span><p><b>Paths stay private</b><small>Paired devices never receive local file paths.</small></p></div>
-          <div><span class="privacy-check">✓</span><p><b>Optional local tools</b><small>Run AI and subtitles on your own hardware.</small></p></div>
-        </div>
-      </div>
-    </section>
-    <section class="faq section" id="faq">
-      <div class="faq-panel glass reveal">
-        <div class="section-heading">
-          <p class="eyebrow">Troubleshooting</p>
-          <h2>Common Questions</h2>
-        </div>
-        <details id="faq-gatekeeper" open>
-          <summary>macOS says Kinoir is "damaged" or "cannot be verified" when opening.</summary>
-          <p>Because Kinoir is a free, open-source project without a paid Apple Developer subscription, macOS Gatekeeper places internet downloads into quarantine by default. The app is not actually damaged.</p>
-          <p><b>Quick fix:</b> Right-click <code>Kinoir.app</code> in Finder, select <b>Open</b>, and click <b>Open</b> again. (You only have to do this once.)</p>
-          <p><b>Terminal fix (Recommended):</b> If macOS hides the "Open anyway" button entirely, you can easily fix this via Terminal:</p>
-          <ol style="margin-top:8px; margin-bottom:12px; padding-left:22px; color:var(--text-dim);">
-            <li>Open the downloaded DMG and drag <b>Kinoir.app</b> to your <b>Applications</b> folder.</li>
-            <li>Open your Mac's <b>Terminal</b> (Cmd + Space, type "Terminal").</li>
-            <li>Copy and paste the command below, then press Enter:</li>
-          </ol>
-          <div style="display:flex; align-items:center; gap:8px; background:rgba(0,0,0,0.25); padding:8px 12px; border-radius:8px; border:1px solid var(--stroke); margin-bottom:12px;">
-            <code id="xattr-cmd" style="flex:1; user-select:all; white-space:nowrap; overflow-x:auto; background:transparent; padding:0; border:none;">xattr -cr /Applications/Kinoir.app</code>
-            <button type="button" class="button button-small" onclick="navigator.clipboard.writeText(document.getElementById('xattr-cmd').textContent); this.textContent='Copied!'; setTimeout(()=>this.textContent='Copy', 2000)" style="padding:4px 10px; min-height:unset;">Copy</button>
-          </div>
-        </details>
-        <details>
-          <summary>How do I connect the local AI Concierge?</summary>
-          <p>Kinoir uses <a href="https://ollama.com/" target="_blank" rel="noopener noreferrer" style="text-decoration: underline;">Ollama</a> to run models locally. Once Ollama is installed on your Mac, Kinoir will automatically detect the background service. You can choose which model to pull directly in Kinoir's Settings.</p>
-        </details>
-        <details>
-          <summary>Does Kinoir support MKV files?</summary>
-          <p>Yes! While Kinoir has a built-in fallback player, for the best format compatibility (including MKV and advanced subtitles), it integrates natively with <a href="https://iina.io/" target="_blank" rel="noopener noreferrer" style="text-decoration: underline;">IINA</a>. Just install IINA on your Mac and Kinoir will use it automatically.</p>
-        </details>
-      </div>
-    </section>
-
-    <section class="open-source section" id="open-source">
-      <div class="source-panel glass reveal">
-        <div class="source-copy">
-          <p class="eyebrow">Open source</p>
-          <h2>Read the source. Change the app.</h2>
-          <p>Kinoir is an Electron app released under the MIT license. Issues and pull requests are public.</p>
-          <div class="source-actions">
-            <a class="button button-accent" data-github-link href="https://github.com/yjay18/Kinoir">View on GitHub <span>↗</span></a>
-            <a class="text-link" data-docs-link href="https://github.com/yjay18/Kinoir#readme">Read the documentation <span>→</span></a>
-          </div>
-        </div>
-        <div class="source-facts" aria-label="Kinoir project facts">
-          <dl>
-            <div><dt>License</dt><dd>MIT</dd></div>
-            <div><dt>Account</dt><dd>Not required</dd></div>
-          </dl>
-        </div>
-      </div>
-    </section>
-
-    <section class="final-cta section">
-      <div class="cta-panel glass reveal">
-        <span class="cta-orb one"></span><span class="cta-orb two"></span>
         <div>
-          <p class="eyebrow">Kinoir for macOS</p>
-          <h2>Download Kinoir.</h2>
+          <h3>Subtitles that keep time</h3>
+          <p>Kinoir listens to the speech on your Mac and moves late subtitles into place. It can find missing ones online.</p>
+          <h3>Missed a line?</h3>
+          <p>Press R, and the last line plays again with subtitles.</p>
         </div>
-        <div class="cta-actions">
-          <a class="button button-accent download-action" data-download="arm64" href="https://github.com/yjay18/Kinoir/releases/latest">Apple Silicon <span>↓</span></a>
-          <a class="button download-action" data-download="x64" href="https://github.com/yjay18/Kinoir/releases/latest">Intel <span>↓</span></a>
+      </div>
+    </section>
+
+    <section class="phone">
+      <img src="assets/phone.webp" width="786" height="1704" loading="lazy"
+        alt="Kinoir on a phone, controlling Charge on the Mac. It has the coloured timeline, a pause button, volume, and buttons to say a line again, ask, change subtitles or start over.">
+      <div class="text">
+        <h2>Your phone is the remote.</h2>
+        <p>Scan a code in Settings and control the Mac from the sofa, or watch on the phone itself. There is no app to install.</p>
+      </div>
+    </section>
+
+    <section class="ask">
+      <div class="text">
+        <h2>Ask about what you just missed.</h2>
+        <p>The AI you choose gets the dialogue up to that moment and nothing after it. Kinoir shows the scene the answer came from.</p>
+      </div>
+      <picture>
+        <source media="(max-width: 47.99rem)" srcset="assets/ask-small.webp" width="728" height="1176">
+        <img src="assets/ask.webp" width="2880" height="1440" loading="lazy"
+          alt="Sintel is paused in Kinoir. The question reads: Who is she looking for? The answer: She says she is searching for a dragon, with the picture from 2:23 and a button to watch it again.">
+      </picture>
+    </section>
+
+    <section class="also">
+      <h2>Also in Kinoir</h2>
+      <div>
+        <h3>Ten-second previews</h3>
+        <p>Press Preview beside Play for a short clip, at up to 1080p.</p>
+      </div>
+      <div>
+        <h3>Search by memory</h3>
+        <p>Describe the film, or type a line somebody says in it.</p>
+      </div>
+      <div>
+        <h3>Help me pick</h3>
+        <p>Keep or skip a few titles, and Concierge helps you choose between the ones you kept.</p>
+      </div>
+      <div>
+        <h3>Films on Google Drive</h3>
+        <p>A bar shows how much of the film has arrived, and Kinoir reads ahead while it plays.</p>
+      </div>
+      <div>
+        <h3>Groups from a sentence</h3>
+        <p>Type “Under 100 minutes and tense” and Kinoir gathers the titles.</p>
+      </div>
+      <div>
+        <h3>Previously on</h3>
+        <p>Coming back to a show after a while? Read the story so far first.</p>
+      </div>
+    </section>
+
+    <section class="privacy" id="privacy">
+      <img src="assets/night.webp" width="2560" height="1072" alt="" loading="lazy">
+      <div class="text">
+        <h2>No service in the middle.</h2>
+        <p>There is no Kinoir account. Kinoir goes online only for the things listed here.</p>
+      </div>
+      <div class="lists">
+        <div>
+          <h3>Stays on your Mac</h3>
+          <ul>
+            <li>Your library, watch history and keys</li>
+            <li>Searches that describe a film</li>
+            <li>The speech used to time subtitles</li>
+            <li>File locations, which a paired phone never receives</li>
+          </ul>
         </div>
+        <div>
+          <h3>Goes online</h3>
+          <ul>
+            <li>Titles and years, to find details and pictures</li>
+            <li>Subtitle searches, when you ask for one</li>
+            <li>Questions to a cloud AI, if you add one, with title details, the dialogue so far and the paused picture</li>
+            <li>Films you keep on Google Drive</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="faq" id="faq">
+      <h2>Common questions</h2>
+      <div>
+        <details id="faq-gatekeeper" open>
+          <summary>macOS says Kinoir is “damaged” or “cannot be verified”.</summary>
+          <p>Kinoir is free and has no paid Apple developer certificate, so macOS blocks it the first time. The app is not damaged.</p>
+          <p>Open Kinoir once. Then go to System Settings, choose Privacy &amp; Security, scroll down and press Open Anyway.</p>
+          <p>If macOS says the app is damaged, move it to Applications, open Terminal and run this:</p>
+          <p class="command"><code>xattr -cr /Applications/Kinoir.app</code> <button type="button" class="copy">Copy</button></p>
+        </details>
+        <details>
+          <summary>What does the built-in player need?</summary>
+          <p>Lamp uses mpv, a free video engine that plays MKV and almost everything else. Install it once with <a href="https://brew.sh/">Homebrew</a>:</p>
+          <p class="command"><code>brew install mpv</code> <button type="button" class="copy">Copy</button></p>
+          <p>Without mpv, Kinoir opens films in <a href="https://iina.io/">IINA</a> or in its own window.</p>
+        </details>
+        <details>
+          <summary>Do I need an AI account?</summary>
+          <p>No. The library, the player and search work without one. For Concierge and Ask the Film, run <a href="https://ollama.com/">Ollama</a> free on your Mac, or add your own key for Gemini, Claude or OpenAI.</p>
+        </details>
+        <details>
+          <summary>The phone cannot find the Mac.</summary>
+          <p>Both need to be on the same Wi-Fi, and guest networks often keep devices apart. If you use a VPN, allow local network access on the Mac and on the phone.</p>
+        </details>
+      </div>
+    </section>
+
+    <section class="source" id="open-source">
+      <h2>Read the source. Change the app.</h2>
+      <p>Kinoir is free under the MIT license. Issues and pull requests are open to everyone.</p>
+      <p class="links">
+        <a href="https://github.com/yjay18/Kinoir">View on GitHub</a>
+        <a href="https://github.com/yjay18/Kinoir#readme">Read the documentation</a>
+      </p>
+    </section>
+
+    <section class="download" id="download">
+      <img src="assets/moon.webp" width="2560" height="1440" loading="lazy"
+        alt="The Earth rising over the Moon, photographed from Apollo 11 as the lunar module returns.">
+      <div class="text">
+        <h2>Download Kinoir.</h2>
+        <div class="chips">
+          <a class="go" data-chip="arm64" href="https://github.com/yjay18/Kinoir/releases/latest"><i class="disc"></i><span>Apple silicon <small>M1 or newer</small></span></a>
+          <a class="go" data-chip="x64" href="https://github.com/yjay18/Kinoir/releases/latest"><i class="disc"></i><span>Intel <small>Older Macs</small></span></a>
+        </div>
+        <p>Not sure which? Open the Apple menu and choose About This Mac. macOS blocks Kinoir the first time, and <a href="#faq-gatekeeper">this is how to open it</a>.</p>
+        <p class="older">The download is still the version from August 2026. The app on this page comes with the next release. Until then you can <a href="https://github.com/yjay18/Kinoir#run-from-source">run it from the source</a>.</p>
       </div>
     </section>
   </main>
 
-  <footer class="site-footer">
-    <a class="wordmark" href="#top" aria-label="Back to top">
-      <svg class="wordmark-mark" viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 3.7a1.2 1.2 0 0 1 1.8-1L16 9a1.2 1.2 0 0 1 0 2l-9.7 6.3a1.2 1.2 0 0 1-1.8-1V3.7Z"/></svg>
-      <span>Ki<span>noir</span></span>
-    </a>
-    <p>Local-first media for macOS.</p>
-    <nav aria-label="Footer navigation">
-      <a data-github-link href="https://github.com/yjay18/Kinoir">GitHub</a>
-      <a data-release-notes href="https://github.com/yjay18/Kinoir/releases/latest">Releases</a>
+  <footer>
+    <a class="wordmark" href="#top">Kinoir</a>
+    <nav aria-label="Footer">
+      <a href="https://github.com/yjay18/Kinoir">GitHub</a>
+      <a href="https://github.com/yjay18/Kinoir/releases">Releases</a>
       <a href="#faq">FAQ</a>
-      <a data-docs-link href="https://github.com/yjay18/Kinoir#readme">Documentation</a>
-      <a data-license-link href="https://github.com/yjay18/Kinoir/blob/main/LICENSE">License</a>
+      <a href="https://github.com/yjay18/Kinoir#readme">Documentation</a>
+      <a href="https://github.com/yjay18/Kinoir/blob/main/LICENSE">License</a>
     </nav>
-    <small>© <span id="current-year">2026</span> Kinoir. Made for macOS.</small>
+    <p>Pictures from <a href="https://studio.blender.org/films/spring/">Spring</a>, <a href="https://studio.blender.org/films/charge/">Charge</a> and <a href="https://studio.blender.org/films/sprite-fright/">Sprite Fright</a> by Blender Studio (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>) and <a href="https://studio.blender.org/films/sintel/">Sintel</a> by the Blender Foundation (<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>), cropped and shown in Kinoir. Apollo photographs by NASA. The older films are in the public domain in the United States.</p>
   </footer>
-
-  <div class="release-toast glass" role="status" aria-live="polite" hidden>
-    <span></span><p><b>Release information unavailable</b><small>The GitHub releases page will open instead.</small></p>
-  </div>
-
-  <div class="download-toast glass" id="download-toast" role="status" aria-live="polite" hidden>
-    <span></span><p><b>Thank you for downloading!</b><small>If macOS says the app is "damaged" on first launch, <a href="#faq">read our quick fix here</a>.</small></p>
-  </div>
 </body>
 </html>

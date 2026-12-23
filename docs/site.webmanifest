@@ -4,9 +4,10 @@
   "description": "A local-first media library for macOS.",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#090b0e",
-  "theme_color": "#090b0e",
+  "background_color": "#04080e",
+  "theme_color": "#04080e",
   "icons": [
-    { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+    { "src": "icons/kinoir-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "icons/kinoir-512.png", "sizes": "512x512", "type": "image/png" }
   ]
 }
