@@ -5,7 +5,11 @@ const assert = require('node:assert/strict');
 Object.defineProperty(global,'localStorage',{value:{getItem(){return null;},setItem(){}}});
 global.location = {hostname:'localhost'};
 global.addEventListener = () => {};
-const {lookupShow,lookupMovie} = require('../js/metadata.js');
+const {lookupShow,lookupMovie,stripTags} = require('../js/metadata.js');
+
+test('episode texts lose their markup and encoded characters',() => {
+  assert.equal(stripTags('<p>Morty &amp; Rick&#39;s <b>plan</b></p>'),"Morty & Rick's plan");
+});
 
 test('auto-fill honours the year and refuses undated ties or unrelated shows',async t => {
   t.mock.method(global,'fetch',async () => Response.json([

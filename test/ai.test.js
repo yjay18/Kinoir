@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { groundedScores, splitSystem } = require('../electron/ai');
+const { candidates, groundedScores, splitSystem } = require('../electron/ai');
 
 const page = 'https://www.rottentomatoes.com/m/alien_romulus';
 
@@ -30,4 +30,15 @@ test('Ollama-style messages split into system text and chat turns', () => {
   ], 'json');
   assert.match(system, /^Be brief\.\n\nReply with only valid JSON/);
   assert.deepEqual(turns, [{ role: 'user', content: 'Hi' }, { role: 'assistant', content: 'Hello' }]);
+});
+
+test('the chosen provider answers first, others only stand in for a missing key', () => {
+  const models = { gemini: 'gemini-helium', geminiQuick: 'gemini-small', anthropic: 'claude', openai: '' };
+  const order = (provider, keys, task) => candidates({ provider, models }, name => keys.includes(name) && 'key', task)
+    .map(entry => entry.model || entry.provider);
+  assert.deepEqual(order('gemini', ['gemini', 'anthropic']), ['gemini-helium', 'claude', 'ollama']);
+  assert.deepEqual(order('gemini', ['gemini'], 'quick'), ['gemini-small', 'ollama']);
+  assert.deepEqual(order('gemini', ['anthropic', 'openai']), ['claude', 'ollama']);   // OpenAI has no model picked
+  assert.deepEqual(order('auto', ['gemini', 'anthropic']), ['claude', 'gemini-helium', 'ollama']);
+  assert.deepEqual(order('ollama', ['gemini', 'anthropic']), ['ollama']);             // local means local
 });

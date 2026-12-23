@@ -29,7 +29,7 @@ build/iina/
 models/
 js/vendor/ort-wasm*.wasm
 
-# generated hover teasers (runtime cache)
+# generated previews (runtime cache)
 previews/
 library/previews/
 library/previews.jsonl

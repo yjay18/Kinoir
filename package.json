@@ -17,6 +17,7 @@
     "install:iina-pack": "./scripts/bundle-iina.sh",
     "build:mpv-embed": "./scripts/build-mpv-embed.sh",
     "test:mpv-embed": "env -u ELECTRON_RUN_AS_NODE electron scripts/smoke-mpv-embed.js -AppleWindowTabbingMode always",
+    "test:moonlight": "env -u ELECTRON_RUN_AS_NODE electron scripts/smoke-moonlight.js --background",
     "test:air": "env -u ELECTRON_RUN_AS_NODE electron scripts/smoke-air.js",
     "test:sub-sync": "env -u ELECTRON_RUN_AS_NODE electron scripts/smoke-sub-sync.js",
     "test:player-flow": "env -u ELECTRON_RUN_AS_NODE electron scripts/smoke-player-flow.js"

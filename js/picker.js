@@ -1,9 +1,11 @@
 /* Tonight's picks stay in memory when visiting a title or another view. */
 import { state, store, sampleItems, isAirClient } from './state.js';
-import { $, $$, esc } from './dom.js';
-import { coverSrc, gradientFor } from './covers.js';
-import { enrichDetail, isScoring, llmStream, yearOf } from './ai.js';
-import { render } from './views.js';
+import { $, $$, esc, icon, choices } from './dom.js';
+import { blurb, titleYear } from './artwork.js';
+import { coverSrc } from './covers.js';
+import { itemCategories } from './taxonomy.js';
+import { enrichDetail, isScoring, llmStream } from './ai.js';
+import { cardHtml } from './views.js';
 
 let session;
 let cleanup = () => {};
@@ -12,6 +14,7 @@ const questions = ['Which is shortest?', 'Which is good for a tired brain?', 'Wh
 const cached = store.get('pickerAnswers', []);
 const answers = Array.isArray(cached) ? cached.slice(-20) : [];
 const reduced = () => state.settings.reduceEffects || matchMedia('(prefers-reduced-motion: reduce)').matches;
+const BROWSE = '[data-pick-action="browse"]';
 const itemById = id => state.library.find(item => item.id === id);
 
 function newSession() {
@@ -49,174 +52,112 @@ function resetChat() {
   session.chosen = null;
 }
 
-function artHtml(item, lazy = false) {
-  const src = coverSrc(item, !lazy);
-  return `<div class="pick-art" style="background:${esc(gradientFor(item.title))}">
-    <span class="pick-monogram" aria-hidden="true">${esc((item.title || '?')[0])}</span>
-    ${src ? `<img src="${esc(src)}" alt="" draggable="false" ${lazy ? 'loading="lazy"' : ''}>` : ''}
-  </div>`;
-}
+const scoresHtml = item => [['audience', 'Audience'], ['critics', 'Critics']].filter(([key]) => Number.isInteger(item.rt?.[key]))
+  .map(([key, label]) => `<span><b>${item.rt[key]}%</b><small>${label}</small></span>`).join('') ||
+  (isScoring(item.id) ? '<small>Looking up scores</small>' : '');
 
-function scoresHtml(item) {
-  const found = ['critics', 'audience'].filter(key => item.rt?.[key] !== null && item.rt?.[key] !== undefined)
-    .map(key => `<span>${key === 'critics' ? 'Critics' : 'Audience'} <b>${esc(item.rt[key])}%</b></span>`).join('');
-  if (found) return `<span class="pick-rt-label">Rotten Tomatoes</span>${found}`;
-  if (isScoring(item.id)) return '<span>Checking Rotten Tomatoes…</span>';
-  return item.rt?.checked ? '<span>No Rotten Tomatoes scores</span>' : '';
-}
+const scoresBox = item => `<div class="scores" data-pick-rt="${esc(item.id)}">${scoresHtml(item)}</div>`;
 
-// Scanned descriptions were cut at 180 characters; end them on a whole sentence.
-function summaryText(item) {
-  if (item.aiSummary) return item.aiSummary;
-  const text = String(item.subtitle || '').trim();
-  if (!text || /[.!?…"”)]$/.test(text)) return text || 'A title from your personal collection.';
-  const end = text.lastIndexOf('. ');
-  return end > 60 ? text.slice(0, end + 1) : `${text}…`;
-}
-
-const scoresBox = item => `<div class="pick-scores" data-pick-rt="${esc(item.id)}">${scoresHtml(item)}</div>`;
-const summaryBox = (item, cls = '') =>
-  `<p class="${cls}" data-pick-summary="${esc(item.id)}">${esc(summaryText(item))}</p>`;
-
-/* Fill a missing summary and Rotten Tomatoes scores, then patch them in place. */
+/* Fill in a missing summary and the Rotten Tomatoes scores, then change them where they stand. */
 function enrich(items) {
+  const patch = item => {
+    if (!activeRoot || state.view.name !== 'picker') return;
+    const id = CSS.escape(item.id);
+    $$(`[data-pick-rt="${id}"]`, activeRoot).forEach(el => { el.innerHTML = scoresHtml(item); });
+    $$(`[data-pick-summary="${id}"]`, activeRoot).forEach(el => { el.textContent = blurb(item); });
+  };
   for (const item of items) {
     if (!item || isAirClient) continue;
     const job = enrichDetail(item);
-    if (activeRoot) $$(`[data-pick-rt="${CSS.escape(item.id)}"]`, activeRoot).forEach(el => { el.innerHTML = scoresHtml(item); });
-    job.then(() => {
-      if (!activeRoot || state.view.name !== 'picker') return;
-      $$(`[data-pick-rt="${CSS.escape(item.id)}"]`, activeRoot).forEach(el => { el.innerHTML = scoresHtml(item); });
-      $$(`[data-pick-summary="${CSS.escape(item.id)}"]`, activeRoot).forEach(el => { el.textContent = summaryText(item); });
-    });
+    patch(item);
+    job.then(() => patch(item));
   }
 }
 
-function metaHtml(item) {
-  return `<span>${item.type === 'show' ? 'Show' : 'Movie'}</span>
-    ${yearOf(item) ? `<span>${esc(yearOf(item))}</span>` : ''}
-    ${item.genre ? `<span>${esc(item.genre)}</span>` : ''}
-    ${item.watched ? '<span>Watched</span>' : ''}`;
-}
-
 function posterHtml(item, depth) {
-  return `<article class="pick-poster ${depth ? `pick-behind pick-depth-${depth}` : 'pick-front focusable'}"
-    ${depth ? 'aria-hidden="true"' : `tabindex="0" aria-label="${esc(item.title)}. Swipe right to keep, left to skip." aria-describedby="pick-keys"`}
-    data-depth="${depth}">
-    ${artHtml(item)}
-    ${depth ? '' : `<div class="pick-poster-copy">
-      <div class="pick-meta">${metaHtml(item)}</div>
-      <h2>${esc(item.title)}</h2>
-      ${scoresBox(item)}
-    </div>
-    <span class="pick-stamp pick-stamp-keep" aria-hidden="true">KEEP ♥</span>
-    <span class="pick-stamp pick-stamp-skip" aria-hidden="true">SKIP ✕</span>`}
+  const src = coverSrc(item, true);
+  return `<article class="pick-poster ${depth ? 'pick-behind' : 'pick-front focusable'}" data-depth="${depth}"
+    ${depth ? 'aria-hidden="true"' : `tabindex="0" aria-label="${esc(item.title)}. Swipe right to keep, left to skip."`}>
+    ${src ? `<img src="${esc(src)}" alt="" draggable="false" data-remove-on-error>` : ''}
+    ${depth ? '' : `<span class="pick-stamp pick-stamp-keep" aria-hidden="true">Keep</span>
+    <span class="pick-stamp pick-stamp-skip" aria-hidden="true">Skip</span>`}
   </article>`;
 }
 
 function aboutHtml(item) {
-  if (!item) return '';
-  return `<section class="pick-about glass" aria-label="About ${esc(item.title)}">
+  const line = [item.type === 'show' ? 'Show' : 'Movie', titleYear(item), itemCategories(item)[0], item.watched && 'watched'];
+  const disc = (action, image, label, key) => `<button class="start-title focusable" data-pick-action="${action}">
+      <span class="play-disc">${icon(image)}</span><span><b>${label}</b><small>${key}</small></span></button>`;
+  return `<section class="pick-about" aria-label="About ${esc(item.title)}">
     <h2>${esc(item.title)}</h2>
-    <div class="pick-meta">${metaHtml(item)}</div>
+    <p class="quiet">${esc(line.filter(Boolean).join(', '))}</p>
+    <p data-pick-summary="${esc(item.id)}">${esc(blurb(item))}</p>
     ${scoresBox(item)}
-    ${summaryBox(item, 'pick-about-summary')}
+    <div class="pick-actions" data-navrow>${disc('keep', 'check', 'Keep', 'Right arrow')}${disc('skip', 'x', 'Skip', 'Left arrow')}
+      <button class="focusable" data-pick-action="undo" ${session.history.length ? '' : 'disabled'}>Undo</button></div>
   </section>`;
 }
 
-function trayHtml() {
-  const items = keptItems();
-  return `<aside class="pick-tray glass" aria-label="Kept titles">
-    <div class="pick-tray-heading"><strong>Tonight’s possibilities</strong><span>${items.length} kept</span></div>
-    ${items.length ? `<div class="pick-thumbnails" data-navrow>${items.map(item => `
-      <button class="pick-thumb focusable" data-pick-action="done" aria-label="Review shortlist including ${esc(item.title)}" title="${esc(item.title)}">
-        ${artHtml(item, true)}
-      </button>`).join('')}</div>` : '<p class="pick-muted">Keep anything that catches your eye. Decide together at the end.</p>'}
-  </aside>`;
-}
-
 function deckHtml() {
-  const deck = remaining();
-  const reviewed = session.history.filter(turn => {
-    const item = itemById(turn.id);
-    return item && matches(item);
-  }).length;
-  return `<div class="pick-toolbar" data-navrow>
-    <div class="pick-filters" role="group" aria-label="Title type">
-      ${[['all', 'All'], ['movie', 'Movies'], ['show', 'Shows']].map(([value, label]) => `
-        <button class="pill-btn small focusable" data-pick-filter="${value}" aria-pressed="${session.type === value}">${label}</button>`).join('')}
-    </div>
-    <label class="pick-unwatched"><input class="focusable" type="checkbox" data-pick-unwatched ${session.unwatched ? 'checked' : ''}> Unwatched only</label>
-    <button class="pill-btn accent focusable pick-done" data-pick-action="done">Done <span aria-hidden="true">↵</span></button>
-  </div>
-  <div class="pick-deck-layout">
-    <div class="pick-deck-column">
-      <p class="pick-progress" role="status">${deck.length ? `${reviewed + 1} of ${reviewed + deck.length} · ${esc(deck[0].title)}` : 'No titles match these filters'}</p>
-      ${deck.length ? `<div class="pick-stage">${deck.slice(0, 3).map(posterHtml).reverse().join('')}</div>` : `
-        <div class="pick-empty glass"><h2>Nothing here yet</h2><p>Try another filter or add titles to your library.</p></div>`}
-      <div class="pick-actions" data-navrow>
-        <button class="pill-btn focusable pick-skip" data-pick-action="skip" aria-label="Skip title (left arrow)" ${deck.length ? '' : 'disabled'}><span aria-hidden="true">✕</span><small>Skip</small></button>
-        <button class="pill-btn focusable pick-undo" data-pick-action="undo" aria-label="Undo last choice (up arrow)" ${session.history.length ? '' : 'disabled'}><span aria-hidden="true">↶</span><small>Undo</small></button>
-        <button class="pill-btn focusable pick-keep" data-pick-action="keep" aria-label="Keep title (right arrow)" ${deck.length ? '' : 'disabled'}><span aria-hidden="true">♥</span><small>Keep</small></button>
-      </div>
-      <p class="pick-key-hint" id="pick-keys">← skip · → keep · ↑ undo · Enter to decide</p>
-    </div>
-    <div class="pick-side">${aboutHtml(deck[0])}${trayHtml()}</div>
-  </div>`;
+  const deck = remaining(), kept = keptItems();
+  return `${deck.length ? `<div class="pick-deck">
+      <div class="pick-stage">${deck.slice(0, 3).map(posterHtml).reverse().join('')}</div>${aboutHtml(deck[0])}</div>`
+    : '<div class="empty"><h2>That was all of them</h2><p>Choose other titles above, or start over for a fresh shuffle.</p></div>'}
+  <section class="row-section pick-kept">
+    <header data-navrow><h2 class="row-title">Kept</h2>${kept.length ? '<button class="btn primary focusable" data-pick-action="done">Decide</button>' : ''}</header>
+    ${kept.length ? `<div class="row posters" data-navrow>${kept.map(cardHtml).join('')}</div>`
+      : '<p class="quiet">Keep anything that catches your eye, then decide at the end.</p>'}
+  </section>`;
 }
 
 function shortlistCardHtml(item) {
-  const chosen = session.chosen === item.id;
-  return `<article class="pick-choice ${chosen ? 'is-chosen' : ''}" data-pick-choice="${esc(item.id)}">
-    <button class="pick-choice-open focusable" data-pick-open="${esc(item.id)}" aria-label="Open ${esc(item.title)} details${chosen ? ', tonight’s recommended pick' : ''}">
-      <div class="pick-choice-poster">${artHtml(item, true)}<span class="pick-recommendation" ${chosen ? '' : 'hidden'}>Tonight’s pick</span></div>
-      <h3>${esc(item.title)}</h3><div class="pick-meta">${metaHtml(item)}</div>
-      ${scoresBox(item)}
-      ${summaryBox(item, 'pick-choice-summary')}
-    </button>
-    <button class="pill-btn small focusable pick-remove" data-pick-remove="${esc(item.id)}" aria-label="Remove ${esc(item.title)} from shortlist">✕</button>
+  return `<article class="pick-choice" data-pick-choice="${esc(item.id)}">
+    ${cardHtml(item)}${session.chosen === item.id ? '<strong>Tonight’s pick</strong>' : ''}
+    ${scoresBox(item)}
+    <button class="focusable" data-pick-remove="${esc(item.id)}" aria-label="Remove ${esc(item.title)} from the shortlist">Remove</button>
   </article>`;
 }
 
 function messagesHtml() {
-  return session.messages.map(message => `<div class="pick-message pick-message-${message.role}">
-    <strong>${message.role === 'user' ? 'You' : 'Kinoir'}</strong><p>${esc(message.content)}</p>
-  </div>`).join('') + (session.pending ? `<div class="pick-message pick-message-assistant"><strong>Kinoir</strong><p>${esc(session.partial || 'Thinking…')}</p></div>` : '');
+  return session.messages.map(message => `<p class="${message.role}">${esc(message.content)}</p>`).join('') +
+    (session.pending ? `<p class="assistant">${esc(session.partial || 'Thinking')}</p>` : '');
 }
 
 function chatHtml() {
-  const disabled = isAirClient || !keptItems().length || session.pending;
-  return `<section class="pick-chat glass" aria-labelledby="pick-chat-title">
-    <div class="pick-chat-heading"><div><h2 id="pick-chat-title">A little help deciding?</h2><p class="pick-muted">Ask anything to help decide.</p></div>
-      <button class="pill-btn accent focusable" data-pick-action="choose" ${disabled ? 'disabled' : ''}>✦ Pick for me</button></div>
-    ${isAirClient ? '<p class="pick-muted">Open Kinoir on your Mac to ask for help. Your shortlist is ready to browse here.</p>' : ''}
-    <div class="pick-chips" data-navrow>${questions.map((question, index) => `<button class="pill-btn small focusable" data-pick-question="${index}" ${disabled ? 'disabled' : ''}>${esc(question)}</button>`).join('')}</div>
-    <div class="pick-messages" role="log" aria-label="Decision conversation" aria-live="off" aria-busy="${session.pending}">${messagesHtml()}</div>
+  if (isAirClient) return '<p class="quiet">Open Kinoir on your Mac to ask for help choosing.</p>';
+  const disabled = session.pending ? 'disabled' : '';
+  return `<section class="pick-chat" aria-labelledby="pick-chat-title">
+    <header data-navrow><h2 class="row-title" id="pick-chat-title">Can’t decide?</h2>
+      <button class="btn primary focusable" data-pick-action="choose" ${disabled}>Pick for me</button></header>
+    <div class="pick-messages" role="log" aria-label="Your questions and the answers" aria-live="off" aria-busy="${session.pending}">${messagesHtml()}</div>
     <p class="pick-chat-status sr-only" role="status">${session.pending ? 'Kinoir is answering.' : ''}</p>
-    <p class="pick-error" role="alert" ${session.error ? '' : 'hidden'}>${esc(session.error)}</p>
-    <form class="pick-chat-form field">
-      <label for="pick-question">Ask anything to help decide</label>
-      <div class="pick-input-row"><input id="pick-question" class="focusable" type="text" autocomplete="off" maxlength="2000" placeholder="I loved Arrival. Which of these is closest?" value="${esc(session.draft)}" ${isAirClient || !keptItems().length ? 'disabled' : ''}>
-      <button type="submit" class="pill-btn focusable" ${disabled ? 'disabled' : ''}>Ask <span aria-hidden="true">↑</span></button></div>
+    <p class="error" role="alert" ${session.error ? '' : 'hidden'}>${esc(session.error)}</p>
+    <form class="pick-chat-form">
+      <label for="pick-question">Or ask about them</label>
+      <div data-navrow><input id="pick-question" class="focusable" type="text" autocomplete="off" maxlength="2000" value="${esc(session.draft)}">
+        <button type="submit" class="btn focusable" ${disabled}>Ask</button></div>
+      <div class="options" data-navrow>${questions.map((question, index) =>
+        `<button type="button" class="focusable" data-pick-question="${index}" ${disabled}>${question}</button>`).join('')}</div>
     </form>
   </section>`;
 }
 
 function shortlistHtml() {
   const items = keptItems();
-  return `<div class="pick-shortlist-heading"><h2>${items.length ? `${items.length} ${items.length === 1 ? 'contender' : 'contenders'} for tonight` : 'A fresh start, maybe?'}</h2>
-    <button class="pill-btn focusable" data-pick-action="browse">Keep browsing</button></div>
-    ${items.length ? `<div class="pick-shortlist" data-navrow>${items.map(shortlistCardHtml).join('')}</div>` : '<div class="pick-empty glass"><p>No titles kept yet. Go back and keep a few, or start over for a fresh shuffle.</p></div>'}
-    ${session.history.length ? '<button class="pill-btn small focusable pick-shortlist-undo" data-pick-action="undo">↶ Undo last choice</button>' : ''}
-    ${chatHtml()}`;
+  return items.length ? `<div class="pick-shortlist" data-navrow>${items.map(shortlistCardHtml).join('')}</div>${chatHtml()}`
+    : '<div class="empty"><h2>Nothing kept yet</h2><p>Go back and keep a few titles first.</p></div>';
 }
 
 export function pickerHtml() {
   session ||= newSession();
-  return `<section class="picker-page ${reduced() ? 'pick-reduced' : ''}" aria-labelledby="picker-title">
-    <header class="pick-header"><div><h1 id="picker-title">What’s on tonight?</h1><p class="pick-muted">${session.phase === 'deck' ? 'Follow your mood. Keep the possibilities.' : 'Your shortlist. One good decision.'}</p></div>
-      <button class="pill-btn small focusable" data-pick-action="restart">Start over</button></header>
-    ${session.phase === 'deck' ? deckHtml() : shortlistHtml()}
+  const deck = session.phase === 'deck';
+  return `<section class="picker-page" aria-labelledby="picker-title">
+    <header data-navrow><h1 id="picker-title">${deck ? 'What’s on tonight?' : 'Your shortlist'}</h1>
+      ${deck ? `${choices('pick-filter', 'Kind of title', [['all', 'All'], ['movie', 'Movies'], ['show', 'Shows']], session.type)}
+      <label class="switch">Unwatched only <input type="checkbox" class="toggle focusable" data-pick-unwatched ${session.unwatched ? 'checked' : ''}></label>`
+    : '<button class="focusable" data-pick-action="browse">Keep browsing</button>'}
+      <button class="focusable" data-pick-action="restart">Start over</button></header>
+    ${deck ? deckHtml() : shortlistHtml()}
   </section>`;
 }
 
@@ -234,7 +175,7 @@ function refresh(focus) {
   const log = $('.pick-messages', root);
   if (log) log.scrollTop = atBottom ? log.scrollHeight : logTop;
   const target = focus ? $(focus, root) : typing ? $('#pick-question', root) : null;
-  if (focus || typing) target?.focus({ preventScroll: focus !== '.pick-shortlist-heading button' });
+  if (focus || typing) target?.focus({ preventScroll: focus !== BROWSE });
   if (typing && !focus) target?.setSelectionRange(...selection);
 }
 
@@ -261,8 +202,8 @@ function updateChat() {
 
 function systemPrompt(choose) {
   const titles = keptItems().map((item, index) => ({
-    option: index + 1, title: item.title, type: item.type, year: yearOf(item), genre: item.genre || '',
-    summary: item.aiSummary || item.subtitle || '', tags: item.ollamaTags || [],
+    option: index + 1, title: item.title, type: item.type, year: titleYear(item), genre: itemCategories(item).join(', '),
+    summary: blurb(item), tags: item.ollamaTags || [],
     rt: { critics: item.rt?.critics ?? null, audience: item.rt?.audience ?? null }, watched: !!item.watched
   }));
   return 'You are helping choose ONE title from the current shortlist. Only discuss these titles; ' +
@@ -384,7 +325,6 @@ export function bindPicker(root) {
     drag = null;
     cancelAnimationFrame(frame);
     front.classList.remove('is-dragging');
-    front.classList.add('is-leaving');
     const duration = reduced() ? 0 : Math.max(180, 340 - Math.abs(velocity) * 75);
     front.style.transitionDuration = `${duration}ms`;
     front.style.transform = reduced() ? '' : `translate3d(${direction * (innerWidth + front.clientWidth)}px, ${y * 0.4}px, 0) rotate(${direction * 24 + x / 40}deg)`;
@@ -393,7 +333,7 @@ export function bindPicker(root) {
       const depth = +back.dataset.depth;
       back.style.transform = `translateY(${(depth - 1) * 13}px) scale(${1 - (depth - 1) * 0.045})`;
     });
-    timer = setTimeout(() => refresh(session.phase === 'deck' ? '.pick-front' : '.pick-shortlist-heading button'), duration);
+    timer = setTimeout(() => refresh(session.phase === 'deck' ? '.pick-front' : BROWSE), duration);
   }
 
   function action(name) {
@@ -407,7 +347,7 @@ export function bindPicker(root) {
     if (name === 'done') session.phase = 'shortlist';
     if (name === 'browse') session.phase = 'deck';
     if (name === 'choose') { ask('Choose one title for tonight and explain why in two sentences.', true); return; }
-    refresh(session.phase === 'deck' ? '.pick-front' : '.pick-shortlist-heading button');
+    refresh(session.phase === 'deck' ? '.pick-front' : BROWSE);
   }
 
   page.addEventListener('click', event => {
@@ -418,14 +358,10 @@ export function bindPicker(root) {
       session.type = button.dataset.pickFilter;
       refresh(`[data-pick-filter="${session.type}"]`);
     }
-    if (button.dataset.pickOpen) {
-      state.view = { name: 'detail', id: button.dataset.pickOpen };
-      render();
-    }
     if (button.dataset.pickRemove) {
       session.kept = session.kept.filter(id => id !== button.dataset.pickRemove);
       resetChat();
-      refresh('.pick-shortlist-heading button');
+      refresh(BROWSE);
     }
     if (button.dataset.pickQuestion !== undefined) ask(questions[+button.dataset.pickQuestion]);
   }, options);
@@ -439,7 +375,6 @@ export function bindPicker(root) {
     event.preventDefault();
     ask($('#pick-question', page).value);
   }, options);
-  $$('img', page).forEach(img => img.addEventListener('error', () => { img.hidden = true; }, options));
   enrich(session.phase === 'deck' ? remaining().slice(0, 2) : keptItems());
 
   front?.addEventListener('pointerdown', event => {

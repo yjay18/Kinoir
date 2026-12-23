@@ -1,8 +1,9 @@
 /* Pure playback-position helpers; no app state or side effects.
-   A watchLog entry is {itemId, s, e, ts, pos?, dur?} with pos/dur in seconds. */
+   A watchLog entry is {itemId, s, e, ts, pos?, dur?, byte?} with pos/dur in seconds and
+   byte the place in the file, so a file on Google Drive can be fetched from there. */
 
 export const FINISHED = 0.92;        // past this the credits are rolling: count it as watched
-export const PLAYBACK_STALL_MS = 12000;
+export const PLAYBACK_STALL_MS = 20000;
 
 // Seconds to resume from, or 0 to start over (too early, finished, or another episode).
 export function resumeSeconds(log, s = 0, e = 0) {
@@ -23,12 +24,6 @@ export function formatClock(seconds) {
   return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
 }
 
-export function timeLeftLabel(log) {
-  if (!watchFraction(log)) return '';
-  const min = Math.max(1, Math.round((log.dur - log.pos) / 60));
-  return min >= 60 ? `${Math.floor(min / 60)}h ${min % 60}m left` : `${min} min left`;
-}
-
 // The next episode in viewing order that `available(item, s, e)` accepts, or null.
 export function nextEpisode(item, s, e, available = () => true) {
   const seasons = item?.seasons || [];
@@ -38,4 +33,19 @@ export function nextEpisode(item, s, e, available = () => true) {
       if (available(item, si, ei)) return { s: si, e: ei };
   }
   return null;
+}
+
+// Synopsis text covers the whole episode, including its ending. Never include the resume episode.
+export function recapSources(item, log) {
+  if (item?.type !== 'show' || !Number.isSafeInteger(log?.s) || !Number.isSafeInteger(log?.e) ||
+      !item.seasons?.[log.s]?.episodes?.[log.e]) return [];
+  const sources = [];
+  for (let s = 0; s <= log.s; s++) {
+    for (const [e,ep] of (item.seasons[s]?.episodes || []).entries()) {
+      if (s === log.s && e >= log.e) break;
+      if (ep.watched && typeof ep.subtitle === 'string' && ep.subtitle.trim())
+        sources.push({s,e,synopsis:ep.subtitle.trim().slice(0,800)});
+    }
+  }
+  return sources;
 }

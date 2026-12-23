@@ -9,7 +9,7 @@ const { loadOptions } = require('../electron/mpvembed');
 test('Drive load options quote the title, floor the start and read ahead', () => {
   const file = path.join(os.homedir(), 'Library', 'CloudStorage', 'GoogleDrive-a@b.c', 'My Drive', 'x.mkv');
   assert.equal(loadOptions(file, 'A, B', 12.7),
-    'pause=no,force-media-title=%4%A, B,start=12,cache=yes,demuxer-max-bytes=512MiB,demuxer-max-back-bytes=64MiB,cache-pause-wait=2');
+    'pause=no,force-media-title=%4%A, B,start=12,cache=yes,demuxer-max-bytes=64MiB,demuxer-max-back-bytes=64MiB,cache-pause-wait=2,sub-auto=no,cover-art-auto=no');
 });
 
 test('each load unpauses only the incoming file', () => {
@@ -24,7 +24,7 @@ function player() {
   const starts = [], commands = [], events = [], blockers = new Set();
   let stops = 0, teardown = Promise.resolve(), blockerId = 0, nativePip = false, visible = false, attached = true;
   const addon = {
-    start(_libs, _handle, _inset, callback) { starts.push(callback); },
+    start(_libs, _handle, callback) { starts.push(callback); },
     command(args, id) { commands.push({ args: Array.from(args), id }); },
     stop() { stops++; nativePip = false; return teardown; },
     setNext() {}, hide() { visible = false; }, reveal() { visible = attached; return visible; }, pip(on) { nativePip = on; }, setRight() {}
@@ -39,7 +39,7 @@ function player() {
     require(name) {
       if (name === './native/kinoir_mpv.node') return addon;
       if (name === './subtitle-timing') return require('../electron/subtitle-timing');
-      if (name === './drive') return { isDrivePath: () => false };
+      if (name === './drive') return { isDrivePath: file => file.startsWith('/drive/') };
       if (name === 'fs') return { existsSync: () => true };
       if (name === 'electron') return { powerSaveBlocker };
       return require(name);
@@ -53,7 +53,8 @@ function player() {
     isFullScreen() { return this.native; },
     setFullScreen(value) { assert.equal(value, false); this.exitCalls++; },
     isSimpleFullScreen() { return this.simple; },
-    setSimpleFullScreen(value) { this.simple = value; }
+    setSimpleFullScreen(value) { this.simple = value; },
+    setWindowButtonPosition(place) { this.buttons = place; }
   });
   return { api, win, events, starts, commands, blockers,
     get stops() { return stops; },
@@ -61,14 +62,25 @@ function player() {
     setAttached(value) { attached = value; },
     get nativePip() { return nativePip; },
     holdTeardown() { const pending = Promise.withResolvers(); teardown = pending.promise; return pending.resolve; },
-    play(requestId = 1, options = {}) {
-      return api.play(win, '/episode.mkv', { requestId, ...options }, '', e => events.push(e));
+    play(requestId = 1, { file = '/episode.mkv', ...options } = {}) {
+      return api.play(win, file, { requestId, ...options }, '', e => events.push(e));
     },
     emit(type, value, index = starts.length - 1, id = commands.filter(c => c.args[0] === 'loadfile').at(-1)?.id) {
       starts[index](type, value, id);
     }
   };
 }
+
+test('subtitles beside a Drive film are looked for only once it has opened', async () => {
+  const p = player(), looks = () => p.commands.filter(c => c.args[0] === 'rescan-external-files').length;
+  await p.play(1);
+  p.emit('file-loaded');
+  assert.equal(looks(), 0, 'mpv finds the ones beside a local film itself');
+  await p.play(2, { file: '/drive/film.mp4' });
+  assert.equal(looks(), 0);
+  p.emit('file-loaded');
+  assert.equal(looks(), 1);
+});
 
 test('episode selections are bound to the menu load and a playable coordinate', async () => {
   const p = player();
@@ -135,6 +147,31 @@ test('rapid replacements cancel a loading engine and wait for teardown; only lat
   p.emit('playback-restart');
   assert.equal(p.events.at(-1).requestId, 3);
   await p.api.stop();
+});
+
+test('the player gets the file only once its opening pieces are here, and never after stopping', async () => {
+  const p = player(), ready = Promise.withResolvers();
+  const loads = () => p.commands.filter(c => c.args[0] === 'loadfile').length;
+  const playing = p.play(1, { ready: ready.promise });
+  await new Promise(setImmediate);
+  assert.equal(p.win.simple, true, 'the wait screen already fills the display');
+  assert.equal(loads(), 0);
+  ready.resolve();
+  assert.equal(await playing, true);
+  assert.equal(loads(), 1);
+  p.emit('file-loaded');
+  p.emit('playback-restart');
+  p.emit('stream-pos', 123456);
+  p.emit('time-pos', 30);
+  assert.equal(p.events.at(-1).byte, 123456, 'the place in the file travels with the time');
+
+  const late = Promise.withResolvers();
+  const stopped = p.play(2, { ready: late.promise });
+  await new Promise(setImmediate);
+  await p.api.stop();
+  late.reject(new Error('gave up'));
+  assert.equal(await stopped, false);
+  assert.equal(loads(), 1);
 });
 
 test('cancelling a load in PiP reapplies PiP to the replacement engine', async () => {
@@ -219,6 +256,20 @@ test('pause, EOF, hide, error and shutdown release sleep prevention; PiP restore
   await p.api.stop();
 });
 
+test('the window buttons sit above a video that plays in the window and go back into the bar after it', async () => {
+  const p = player(), bar = p.api.BAR_BUTTONS;
+  await p.play(1);
+  p.emit('message', 'fullscreen');
+  assert.deepEqual([p.win.simple, p.win.buttons], [false, null]);
+  p.api.setPip(true);
+  assert.equal(p.win.buttons, bar, 'the video floats elsewhere, Kinoir has its window back');
+  p.api.setPip(false);
+  p.emit('message', 'fullscreen');
+  assert.equal(p.win.buttons, null);
+  await p.api.stop();
+  assert.equal(p.win.buttons, bar);
+});
+
 test('missing native addon fails cleanly for the fallback chain', async () => {
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../electron/mpvembed.js'), 'utf8'), {
@@ -282,5 +333,15 @@ test('only real playback reveals the window, and a long cache wait uncovers reco
   t.mock.timers.tick(PLAYBACK_STALL_MS);
   assert.equal(p.visible, false);
   assert.deepEqual(p.events.map(e => e.type), ['loaded', 'stalled', 'resumed']);
+  await p.api.stop();
+});
+
+test('mute and volume observations reach the current load, including the skip shortcut',async()=>{
+  const p=player(), observed=[];
+  await p.api.play(p.win,'/episode.mkv',{requestId:6},'',()=>{},ev=>observed.push(ev));
+  p.emit('mute',true);
+  p.emit('volume',32);
+  assert.deepEqual(observed.map(e=>[e.requestId,e.type,e.value]),[[6,'mute',true],[6,'volume',32]]);
+  assert.ok(p.commands.some(c=>c.args.join(' ')==='keybind i script-message kinoir skip-segment'));
   await p.api.stop();
 });

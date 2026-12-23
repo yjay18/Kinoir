@@ -1,12 +1,29 @@
-/* Cloud model providers (Anthropic, OpenAI, Antigravity) behind one small interface. The
-   server picks a provider per request; local Ollama keeps its own proxy in
-   server.js. Keys never leave the main process: the renderer only sees text. */
+/* Cloud model providers (Gemini, Anthropic, OpenAI, Antigravity) behind one small
+   interface. The server picks a provider per request; local Ollama keeps its own proxy
+   in server.js. Keys never leave the main process: the renderer only sees text.
+   Messages use Ollama's shape everywhere: role, content and, optionally, `images`
+   (base64 JPEGs), which each provider below gets in its own format. */
 
 const { Anthropic } = require('@anthropic-ai/sdk');
 const { antigravity } = require('./antigravity');
+const { geminiStream, geminiModels, geminiSearch } = require('./gemini');
 const { OpenAI } = require('openai');
 
-const DEFAULT_MODELS = { anthropic: 'claude-opus-5-5', openai: '' };
+const DEFAULT_MODELS = { gemini: 'gemini-helium', anthropic: 'claude-opus-5-5', openai: '' };
+
+const KEY_PROVIDERS = ['anthropic', 'openai', 'gemini'];
+
+/* Who may answer, in order: the chosen provider, then any other with a saved key, then
+   local Ollama. Choosing Ollama keeps everything on this Mac. "quick" jobs (tags, names)
+   may have their own faster model. */
+function candidates({ provider, models }, readKey, task = 'chat') {
+  if (provider === 'ollama') return [{ provider }];
+  const first = provider === 'antigravity' ? [{ provider, key: readKey(provider), model: models.antigravity }] : [];
+  const keyed = [...KEY_PROVIDERS].sort((a, b) => (b === provider) - (a === provider)).map(name => ({
+    provider: name, key: readKey(name), model: (task === 'quick' && models[`${name}Quick`]) || models[name]
+  })).filter(({ key, model }) => key && model);
+  return [...first, ...keyed, { provider: 'ollama' }];
+}
 
 function anthropicClient(key) { return new Anthropic({ apiKey: key }); }
 function openaiClient(key) { return new OpenAI({ apiKey: key }); }
@@ -16,9 +33,13 @@ function splitSystem(messages, format) {
   const system = messages.filter(m => m.role === 'system').map(m => String(m.content || ''));
   if (format) system.push('Reply with only valid JSON. No markdown fences, no commentary.');
   const turns = messages.filter(m => m.role === 'user' || m.role === 'assistant')
-    .map(m => ({ role: m.role, content: String(m.content || '') }));
+    .map(m => ({ role: m.role, content: String(m.content || ''), ...(m.images && { images: m.images }) }));
   return { system: system.join('\n\n'), turns };
 }
+
+// Turns with pictures become lists of parts; plain ones stay plain text.
+const withImages = (turns, image, text) => turns.map(({ role, content, images }) =>
+  ({ role, content: images ? [...images.map(image), text(content)] : content }));
 
 // Effort exists on the current Claude families; older ones reject it.
 const supportsEffort = model =>
@@ -39,10 +60,11 @@ function anthropicParams(model, system, turns, effort) {
 
 // No file fields belong in a provider request, including paths accidentally pasted into chat.
 function cleanMessages(messages) {
-  return messages.map(({ role, content }) => ({
+  return messages.map(({ role, content, images }) => ({
     role, content: String(content || '')
       .replace(/https?:\/\/(?:drive|docs)\.google\.com\/[^\s"'<>]+/gi, '[Drive link]')
-      .replace(/(?:file:\/\/)?\/(?:Users|Volumes|private|home|tmp)\/[^\n"<>]*/g, '[local file]')
+      .replace(/(?:file:\/\/)?\/(?:Users|Volumes|private|home|tmp)\/[^\n"<>]*/g, '[local file]'),
+    ...(Array.isArray(images) && images.length && { images })
   }));
 }
 
@@ -50,12 +72,18 @@ function cleanMessages(messages) {
 async function* streamChat({ provider, model, key, messages, format, effort = 'medium', signal }) {
   const { system, turns } = splitSystem(cleanMessages(messages), format);
   if (provider === 'antigravity') {
-    yield* antigravity({ key, model, system, turns, signal });
+    const textOnly = turns.map(({ role, content }) => ({ role, content }));
+    yield* antigravity({ key, model, system, turns: textOnly, signal });
+    return;
+  }
+  if (provider === 'gemini') {
+    yield* geminiStream({ key, model, system, turns, format, effort, signal });
     return;
   }
   if (provider === 'anthropic') {
-    const stream = anthropicClient(key).beta.messages.stream(
-      anthropicParams(model, system, turns, effort), { signal });
+    const stream = anthropicClient(key).beta.messages.stream(anthropicParams(model, system, withImages(turns,
+      data => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }),
+      text => ({ type: 'text', text })), effort), { signal });
     for await (const ev of stream) {
       if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta') yield ev.delta.text;
     }
@@ -65,7 +93,8 @@ async function* streamChat({ provider, model, key, messages, format, effort = 'm
     const stream = await openaiClient(key).responses.create({
       model,
       ...(system ? { instructions: system } : {}),
-      input: turns,
+      input: withImages(turns, data => ({ type: 'input_image', detail: 'auto', image_url: `data:image/jpeg;base64,${data}` }),
+        text => ({ type: 'input_text', text })),
       ...(format ? { text: { format: { type: 'json_object' } } } : {}),
       stream: true
     }, { signal });
@@ -78,6 +107,7 @@ async function* streamChat({ provider, model, key, messages, format, effort = 'm
 }
 
 async function listModels(provider, key) {
+  if (provider === 'gemini') return geminiModels(key);
   const ids = [];
   if (provider === 'anthropic') for await (const m of anthropicClient(key).models.list()) ids.push(m.id);
   else if (provider === 'openai') {
@@ -162,10 +192,16 @@ async function openaiScores({ model, key, ...item }) {
   return groundedScores(parseJsonObject(response.output_text), sources);
 }
 
-async function audienceScores({ provider, ...rest }) {
-  if (provider === 'anthropic') return anthropicScores(rest);
-  if (provider === 'openai') return openaiScores(rest);
-  throw new Error('Rotten Tomatoes scores need an Anthropic or OpenAI key');
+async function geminiScores({ model, key, ...item }) {
+  const { text, sources } = await geminiSearch({ model, key, prompt: scorePrompt(item) });
+  return groundedScores(parseJsonObject(text), sources);
 }
 
-module.exports = { cleanMessages, DEFAULT_MODELS, streamChat, listModels, audienceScores, groundedScores, splitSystem };
+async function audienceScores({ provider, ...rest }) {
+  if (provider === 'gemini') return geminiScores(rest);
+  if (provider === 'anthropic') return anthropicScores(rest);
+  if (provider === 'openai') return openaiScores(rest);
+  throw new Error('Rotten Tomatoes scores need a Gemini, Anthropic or OpenAI key');
+}
+
+module.exports = { candidates, cleanMessages, DEFAULT_MODELS, KEY_PROVIDERS, streamChat, listModels, audienceScores, groundedScores, splitSystem };

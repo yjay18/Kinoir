@@ -29,6 +29,26 @@ export function artworkFor(item, index = activeIndex) {
   return entry && entry.identity === identity(item) ? entry : undefined;
 }
 
+export const titleYear = item => releaseYear(item) || artworkFor(item)?.year || '';
+
+/* A title's own description when it is complete. Scanned ones stop mid-sentence, so the catalogue's stands in for them. */
+export function synopsis(item, entry = artworkFor(item)) {
+  const own = (item.subtitle || '').trim();
+  return /[.!?…]["”’)]?$/.test(own) ? own : entry?.about || own || item.aiSummary || '';
+}
+
+const SENTENCE = /(?<=[.!?…]["”’)]?)(?<!\b(?:[A-Z]|Mr|Mrs|Ms|Dr|St|Jr|Sr|vs)\.)\s+(?=["“‘(]?[A-Z0-9])/;
+
+/* The first one or two whole sentences of it, for the big screens. */
+export function blurb(item, entry) {
+  let [text, ...rest] = synopsis(item, entry).split(SENTENCE);
+  for (const next of rest) {
+    if (text.length + next.length >= 170) break;
+    text += ' ' + next;
+  }
+  return text;
+}
+
 export function managedCover(src) {
   return !src || /^https:\/\/(?:static\.tvmaze\.com\/uploads\/images\/|upload\.wikimedia\.org\/wikipedia\/|images\.metahub\.space\/poster\/)/i.test(src);
 }

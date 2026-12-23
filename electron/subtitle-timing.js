@@ -101,9 +101,9 @@ class SubtitleTiming {
         return this.show('Subtitles already in sync');
       this.previous = { delay: this.timing['sub-delay'], speed: this.timing['sub-speed'] };
       this.apply(speed, delay);
-      this.show(`Subtitles synced   ${delay >= 0 ? '+' : ''}${delay.toFixed(2)} s${speed === 1 ? '' : '   ·   drift corrected'}`);
+      this.show(`Subtitles matched, ${delay >= 0 ? '+' : ''}${delay.toFixed(2)} s${speed === 1 ? '' : ', drift corrected'}`);
     } catch {
-      if (!controller.signal.aborted) this.show('Couldn’t analyse this track · timing unchanged');
+      if (!controller.signal.aborted) this.show('Couldn’t analyse this track, timing unchanged');
     } finally {
       if (this.work === controller) { this.work = null; this.status(); }
     }

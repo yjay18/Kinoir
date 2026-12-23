@@ -9,6 +9,7 @@ also contain or interact with separately licensed software and models.
 | --- | --- |
 | Electron | MIT |
 | hls.js | Apache-2.0 |
+| [Phosphor Icons](https://phosphoricons.com) | [MIT](css/icons/LICENSE) |
 | qrcode | MIT |
 | sharp | Apache-2.0 |
 | @img/sharp-libvips | LGPL-3.0-or-later |

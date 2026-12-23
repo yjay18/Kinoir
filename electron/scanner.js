@@ -74,8 +74,8 @@ function parseVideo(absPath, root, anchor) {
 
 const EXCLUDE_PATTERN = /\b(extras?|bonus|featurettes?|behind the scenes|deleted scenes|interviews?|trailers?|sample|bloopers?|making of|torrents?)\b/i;
 
-async function walk(dir, out, depth = 0) {
-  if (depth > 8) return;
+async function walk(dir, out, excluded, depth = 0) {
+  if (depth > 8 || excluded.some(root => dir === root || dir.startsWith(root + path.sep))) return;
   let entries;
   try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
   catch { return; }
@@ -84,12 +84,12 @@ async function walk(dir, out, depth = 0) {
     if (EXCLUDE_PATTERN.test(ent.name)) continue;
 
     const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) await walk(full, out, depth + 1);
+    if (ent.isDirectory()) await walk(full, out, excluded, depth + 1);
     else if (VIDEO_EXT.has(path.extname(ent.name).toLowerCase())) out.push(full);
   }
 }
 
-async function scanRoots(roots, library = []) {
+async function scanRoots(roots, library = [], excluded = []) {
   const knownPaths = new Set(), anchors = new Map();
   for (const item of library) {
     if (item.localPath) knownPaths.add(item.localPath);
@@ -106,7 +106,7 @@ async function scanRoots(roots, library = []) {
     }
   }
   const flat = [];
-  for (const root of roots) await walk(root, flat);
+  for (const root of roots) await walk(root, flat, excluded);
   const files = new Set(flat);
   // Some one-season series have only 1.mp4, 2.mp4 … in a named folder.
   // Flag the inference for review and never override conflicting existing links.

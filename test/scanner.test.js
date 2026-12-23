@@ -103,3 +103,16 @@ test('combined episodes and same-number specials stay distinct', () => {
   assert.equal(findEpisode(seasons,parseVideo('/tv/Show.S24E00.Other.mkv','/tv')),null);
   assert.equal(findEpisode(seasons,parseVideo('/tv/Show.S24E00.mkv','/tv')),null);
 });
+
+test('scanning the parent media folder ignores the configured ads and previews, including nested scan roots', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(),'kinoir-excluded-'));
+  t.after(() => fs.rm(root, {force:true,recursive:true}));
+  const excluded = ['Ads','Previews'].map(name=>path.join(root,name));
+  const films = path.join(root,'Ads and other films');
+  for (const dir of [...excluded,films]) {
+    await fs.mkdir(dir);
+    await fs.writeFile(path.join(dir,'title.mp4'),'');
+  }
+  const result = await scanRoots([root,...excluded],[],excluded);
+  assert.deepEqual(result.movies.map(movie=>movie.path),[path.join(films,'title.mp4')]);
+});

@@ -6,73 +6,51 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { PLAYBACK_STALL_MS, nextEpisode } = require('../js/watchpos.js');
-const { episodeCode } = require('../js/format.js');
 
 test.beforeEach(t => t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 100000 }));
 
-function navigation(hero) {
-  const calls = [], stops = [], fallback = [], saved = [];
+function navigation() {
+  const calls = [], stops = [], fallback = [], saved = [], warmed = [], downloads = [];
   let listener;
   const items = ['a', 'b', 'c'].map(id => ({ id, title: id, type: 'movie', localPath: '/' + id + '.mkv' }));
   const state = { library: items, watchLog: [], view: { name: 'detail', id: 'a' }, settings: { upNextSeconds: 8 } };
   const main = { dataset: {}, hasChildNodes: () => false, classList: { toggle() {} }, contains: () => false,
     innerHTML: '', insertAdjacentHTML(_where, html) { this.innerHTML += html; } };
   const count = {};
-  const source = fs.readFileSync(path.join(__dirname, '../js/views.js'), 'utf8')
-    .replace(/^import[\s\S]*?from '[^']+';$/gm, '').replace(/^export /gm, '');
+  const imports = /^import \{([\s\S]*?)\} from '[^']+';$/gm;
+  const views = fs.readFileSync(path.join(__dirname, '../js/views.js'), 'utf8');
+  const source = views.replace(imports, '').replace(/^export /gm, '');
+  // Whatever this test has no use for does nothing.
+  const idle = [...views.matchAll(imports)].flatMap(([, names]) => names.split(',')).map(name => [name.trim(), () => '']);
   const context = {
-    state, ...require('../js/artwork.js'), ...require('../js/homefilter.js'), isAirClient: false, hydrateStills() {},
-    playbackPosition: () => ({ s: 0, e: 0 }), formatRuntime: () => '', store: { get: (_key, value) => value, set() {} },
+    ...Object.fromEntries(idle), ...require('../js/artwork.js'), ...require('../js/homefilter.js'), ...require('../js/format.js'),
+    state, isAirClient: false, playbackPosition: () => ({ s: 0, e: 0 }), store: { get: (_key, value) => value, set() {} },
     window: { scrollTo() {}, addEventListener() {}, kinoir: {
       onEmbeddedEvent(fn) { listener = fn; },
       playEmbedded(...args) { const pending = Promise.withResolvers(); calls.push({ args, ...pending }); return pending.promise; },
       stopEmbedded(restore) { stops.push(restore); },
       playNative(...args) { fallback.push(args); return Promise.resolve({ ok: true }); },
-      setEmbeddedRight() {}, hideEmbedded() {}
+      setEmbeddedRight() {}, hideEmbedded() {},
+      warmVideo(...args) { warmed.push(args); }, driveDownload(paths) { downloads.push(...paths); }
     } },
-    document: { activeElement: hero?.focused, body: { classList: { contains: () => false } } },
+    document: { activeElement: null, body: { classList: { contains: () => false } } },
     matchMedia: () => ({ matches: true }),
-    $: (selector, root) => root === hero && hero ? hero.controls[0]
-      : ({ '#btn-edit': {}, '#view': main, '#view .player': main, '#view [data-un-count]': count, '#hero-slot': hero }[selector] || null),
-    $$: (selector, root) => root === hero && hero ? hero.controls : [],
-    hasMissingLocalMedia: () => false, hasMissingLocalFile: () => false, hasLocalDownload: () => false,
-    esc: String, episodeCode, formatDate: String,
-    sampleItems: items => items, formatShowDates: () => '', coverSrc: () => '', coverHtml: () => '',
-    gradientFor: () => 'none', driveFileId: () => '',
-    nextEpisode, PLAYBACK_STALL_MS,
+    $: selector => ({ '#btn-back': {}, '#view': main, '#view .player': main, '#view [data-un-count]': count }[selector] || null),
+    $$: () => [],
+    esc: String, nextEpisode, PLAYBACK_STALL_MS,
     finishWatching(id, s, e) { return nextEpisode(items.find(i => i.id === id), s, e); },
     isEpisodeAvailable(item, s, e) { const ep = item.seasons?.[s]?.episodes?.[e]; return Boolean(ep?.localPath || ep?.link); },
-    noteEpisodeStarted() {},
-    hidePop() {}, destroyLocalPlayer() {}, focusFirst() {}, saveLibrary() {},
+    waitScreen: (host, _film, load) => host.insertAdjacentHTML('beforeend', `<wait ${load.problem || 'start'}${load.pip ? ' floating' : ''}>`),
     saveWatchPosition: (...args) => saved.push(args), resumeSeconds: () => 0,
     refreshLocalAvailability: () => Promise.resolve(), enrichDetail: () => Promise.resolve(),
-    bindInsights() {}, bindDownload() {}, toast() {}, clearInterval,
-    setTimeout, clearTimeout, setInterval, Date
+    setTimeout, clearTimeout, setInterval, clearInterval, Date
   };
   const api = vm.runInNewContext(source + `
-    bindView = () => {}; detailHtml = () => ''; syncEpisodeAvailability = () => {};
-    ({ playLocalNative, stopEmbedded, recoverPlayback, dismissPlayerOverlay, playNextEpisode, render, state, buildHeroPool, moveHero,
+    bindView = () => {}; detailHtml = () => ''; syncEpisodes = () => {};
+    ({ playLocalNative, stopEmbedded, recoverPlayback, dismissPlayerOverlay, playNextEpisode, render, state,
        current: () => embedded, prompt: () => upNext });`, context);
-  return { ...api, items, calls, stops, fallback, saved, main, count, emit: event => listener(event) };
+  return { ...api, items, calls, stops, fallback, saved, warmed, downloads, main, count, emit: event => listener(event) };
 }
-
-test('changing the featured title restores the same button focus without scrolling', () => {
-  const focused = [];
-  const buttons = () => ['play', 'details', 'previous', 'next'].map(name => ({
-    focus(options) { focused.push([name, options?.preventScroll]); }
-  }));
-  const hero = {
-    controls: buttons(),
-    contains(button) { return this.controls.includes(button); },
-    set innerHTML(markup) { this.markup = markup; this.controls = buttons(); }
-  };
-  hero.focused = hero.controls[3];
-  const n = navigation(hero);
-  n.buildHeroPool(n.items);
-  n.moveHero(1);
-  assert.match(hero.markup, /<h1[^>]*>b<\/h1>/);
-  assert.deepEqual(focused, [['next', true]]);
-});
 
 test('pending playback survives a background render, and events can arrive before IPC resolves', async () => {
   const n = navigation();
@@ -146,11 +124,11 @@ test('the PiP Next button uses the playing show while browsing and keeps the new
   n.state.view = { name: 'browse' };
   const playing = n.playLocalNative(item, 0, 0, true);
   n.emit({ type: 'pip', value: true, requestId: 1 });
-  assert.deepEqual(n.calls[0].args.slice(0, 7), ['/one.mp4', 'A — B', 0, true, true, 1, 'S1 · E1 — First']);
+  assert.deepEqual(n.calls[0].args.slice(0, 7), ['/one.mp4', 'A — B', 0, true, true, 1, 'S1 E1 First']);
   n.calls[0].resolve({ ok: true });
   await playing;
   n.emit({ type: 'next', requestId: 1 });
-  assert.deepEqual(n.calls[1].args.slice(0, 7), ['/two.mp4', 'A — B', 0, true, false, 2, 'S1 · E2 — Second']);
+  assert.deepEqual(n.calls[1].args.slice(0, 7), ['/two.mp4', 'A — B', 0, true, false, 2, 'S1 E2 Second']);
   assert.equal(n.state.view.name, 'browse');
   n.calls[1].resolve({ ok: true });
 });
@@ -166,7 +144,7 @@ test('the episode menu keeps the playing show in PiP, rechecks availability, and
   const first = n.playLocalNative(item, 0, 1, true);
   const series = n.calls[0].args[7];
   assert.deepEqual([series.s, series.e, series.seasons[1].name], [0, 1, 'Specials']);
-  assert.deepEqual(Array.from(series.seasons[1].episodes), [null, 'S0 · E7 — Extra', 'S0 · E9 — Bonus']);
+  assert.deepEqual(Array.from(series.seasons[1].episodes), [null, 'S0 E7 Extra', 'S0 E9 Bonus']);
   assert.doesNotMatch(JSON.stringify(series), /\.mp4|drive\.google/);
   n.calls[0].resolve({ ok: true }); await first;
   for (const [s, e] of [[0, 1], [1, 0], [9, 0], [-1, 0], [1, 0.1]]) n.emit({ type: 'episode', requestId: 1, s, e });
@@ -187,12 +165,17 @@ test('a slow open stays live and can recover without a second launch', async t =
   t.mock.timers.tick(PLAYBACK_STALL_MS - 1);
   assert.equal(n.current().problem, undefined);
   t.mock.timers.tick(1);
-  assert.match(n.main.innerHTML, /Still opening the video/);
+  assert.match(n.main.innerHTML, /<wait opening>$/);
+  n.emit({ requestId: 1, type: 'opening', got: 4, need: 12, asking: 8 });
+  assert.match(n.main.innerHTML, /<wait start>$/, 'a piece arrived: no longer stuck');
+  t.mock.timers.tick(PLAYBACK_STALL_MS - 1);
+  assert.equal(n.current().problem, null);
+  t.mock.timers.tick(1);
   n.render();
-  assert.match(n.main.innerHTML, /data-recovery-action="retry"/);
+  assert.equal(n.main.innerHTML, '<div class="player"></div><wait opening>');
   n.emit({ requestId: 1, type: 'loaded' });
   n.render();
-  assert.doesNotMatch(n.main.innerHTML, /data-player-recovery|Opening video/);
+  assert.doesNotMatch(n.main.innerHTML, /<wait/);
   n.calls[0].resolve({ ok: true });
   await playing;
   assert.equal(n.calls.length, 1);
@@ -205,7 +188,7 @@ test('a failed attempt retries at its last playhead and ignores its late events 
   n.emit({ requestId: 1, type: 'loaded' });
   n.emit({ requestId: 1, type: 'time', value: 17 });
   n.emit({ requestId: 1, type: 'error' });
-  assert.match(n.main.innerHTML, /Couldn’t play this file/);
+  assert.match(n.main.innerHTML, /<wait failed>$/);
   n.emit({ requestId: 1, type: 'loaded' });
   n.recoverPlayback('retry');
   assert.equal(n.calls[1].args[0], '/a.mkv');
@@ -217,12 +200,44 @@ test('a failed attempt retries at its last playhead and ignores its late events 
   n.calls[1].resolve({ ok: true });
 });
 
+test('a file Drive cannot send says why and can be tried again or downloaded, without another player', async () => {
+  const n = navigation();
+  const first = n.playLocalNative(n.items[0]);
+  n.calls[0].resolve({ ok: false, drive: true, error: 'Google Drive stopped responding.' });
+  await first;
+  assert.deepEqual([n.current().problem, n.current().message], ['failed', 'Google Drive stopped responding.']);
+  assert.deepEqual(n.fallback, []);
+  n.recoverPlayback('retry');
+  assert.equal(n.calls.length, 2);
+  n.recoverPlayback('download');
+  assert.deepEqual(n.downloads, ['/a.mkv']);
+  assert.equal(n.state.view.name, 'detail');
+  assert.equal(n.current(), null);
+});
+
+test('a title page has the start of its film fetched once, after a moment', t => {
+  const n = navigation();
+  n.render();
+  t.mock.timers.tick(799);
+  assert.equal(n.warmed.length, 0);
+  t.mock.timers.tick(1);
+  assert.deepEqual(n.warmed, [['/a.mkv', 0, undefined]]);
+  n.render();
+  t.mock.timers.tick(5000);
+  n.state.view = { name: 'detail', id: 'b' };
+  n.render();
+  n.state.view = { name: 'browse' };
+  n.render();
+  t.mock.timers.tick(5000);
+  assert.equal(n.warmed.length, 1, 'neither twice nor for a page already left');
+});
+
 test('dismissing a stalled PiP cancels it and leaves the library where it was', async t => {
   const n = navigation();
   n.state.view = { name: 'browse' };
   const playing = n.playLocalNative(n.items[0], 0, 0, true);
   t.mock.timers.tick(PLAYBACK_STALL_MS);
-  assert.match(n.main.innerHTML, /player-notice-floating/);
+  assert.match(n.main.innerHTML, /<wait opening floating>/);
   assert.equal(n.dismissPlayerOverlay(), true);
   n.calls[0].resolve({ ok: false });
   await playing;

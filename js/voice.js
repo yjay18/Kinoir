@@ -1,176 +1,92 @@
-/* Spoken search: a mic button in the header search bar. Records a short clip,
-   posts it to the server's transcription route, then feeds the text into the
-   existing search input so keyword + AI semantic search just run. */
-
-import { $, toast } from './dom.js';
+/* Speak instead of typing: a button that records a short clip, has it written down
+   on this Mac and puts the words into its text field. */
+import { icon, toast } from './dom.js';
 import { isAirClient } from './state.js';
 
 const MIME = 'audio/webm;codecs=opus';
-const SILENCE_RMS = 0.02;        // below this we count the mic as quiet
-const SILENCE_MS = 1500;         // this much quiet ends the recording
-const HARD_LIMIT_MS = 12000;     // never record longer than this
+const QUIET = 0.02;              // below this level nobody is speaking
+const QUIET_MS = 1500;           // this much quiet ends the recording
+const LIMIT_MS = 12000;          // never record longer than this
 
-export function initVoiceSearch() {
-  const slot = $('#voice-slot');
-  let input = $('#search-input');
-  // Air clients and browsers without mic support get no button at all.
-  if (!slot || !input || isAirClient || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return;
+async function writeDown(clip) {
+  const failed = { error: 'The recording could not be written down' };
+  try {
+    const reply = await fetch('/api/voice/transcribe', { method: 'POST', headers: { 'Content-Type': clip.type }, body: clip });
+    const { ok, text = '', error } = await reply.json();
+    if (!ok) return error ? { error } : failed;
+    return text.trim() ? { text: text.trim() } : { error: 'Nothing was understood. Try again.' };
+  } catch { return failed; }
+}
 
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.id = 'voice-btn';
-  btn.className = 'voice-mic focusable';
-  btn.title = 'Voice search (V)';
-  btn.setAttribute('aria-label', 'Voice search (V)');
-  btn.setAttribute('aria-pressed', 'false');
-  btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
-    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/>' +
-    '<line x1="12" y1="17" x2="12" y2="22"/></svg>';
+export function voiceButton(input) {
+  if (isAirClient || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return '';
+  const button = document.createElement('button');
+  Object.assign(button, { type: 'button', className: 'icon-btn voice', title: 'Speak', innerHTML: icon('microphone') });
+  button.setAttribute('aria-label', 'Speak');
+  const hint = input.placeholder;
+  let stop;                      // set while recording; stop(true) throws the recording away
 
-  const meter = document.createElement('span');
-  meter.className = 'voice-meter';
-  meter.hidden = true;
-  meter.setAttribute('aria-hidden', 'true');
-  const fill = document.createElement('span');
-  fill.className = 'voice-meter-fill';
-  meter.appendChild(fill);
-  slot.append(btn, meter);
-
-  let originalPlaceholder = input.placeholder;
-  const panel = $('#chat-panel');
-  new MutationObserver(() => {
-    cancelled = true;
-    stop(true);
-    const composer = $('#chat-form');
-    if (panel.hidden) slot.append(btn, meter);
-    else { composer.insertBefore(btn, $('#chat-stop')); composer.insertBefore(meter, btn); }
-    btn.title = panel.hidden ? 'Voice search (V)' : 'Dictate a question';
-    btn.setAttribute('aria-label', btn.title);
-  }).observe(panel, { attributes: true, attributeFilter: ['hidden'] });
-  let phase = 'idle';            // idle | listening | transcribing
-  let rec = null;
-  let stream = null;
-  let audioCtx = null;
-  let chunks = [];
-  let cancelled = false;
-  let rafId = 0;
-  let hardTimer = 0;
-  let silenceStart = 0;
-
-  function releaseMic() {
-    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
-    if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
+  async function record(stream) {
+    const recorder = new MediaRecorder(stream, MediaRecorder.isTypeSupported(MIME) ? { mimeType: MIME } : undefined);
+    const chunks = [], keys = new AbortController();
+    const audio = new AudioContext(), analyser = audio.createAnalyser();
+    analyser.fftSize = 512;
+    audio.createMediaStreamSource(stream).connect(analyser);
+    const samples = new Uint8Array(analyser.fftSize);
+    let keep = true, spoken = performance.now();
+    stop = cancel => { keep = !cancel; stop = null; recorder.stop(); };
+    const limit = setTimeout(() => stop?.(false), LIMIT_MS);
+    const listen = now => {
+      if (!stop) return;
+      analyser.getByteTimeDomainData(samples);
+      const level = Math.sqrt(samples.reduce((sum, v) => sum + ((v - 128) / 128) ** 2, 0) / samples.length);
+      button.style.setProperty('--level', Math.min(1, level * 3.5));
+      if (level >= QUIET) spoken = now;
+      if (!input.checkVisibility()) stop(true);
+      else if (now - spoken > QUIET_MS) stop(false);
+      else requestAnimationFrame(listen);
+    };
+    document.addEventListener('keydown', e => {      // before the page's own keys
+      if (!stop || !['Enter', 'Escape'].includes(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      stop(e.key === 'Escape');
+    }, { capture: true, signal: keys.signal });
+    recorder.ondataavailable = e => chunks.push(e.data);
+    const ended = new Promise(done => { recorder.onstop = done; });
+    recorder.start();
+    requestAnimationFrame(listen);
+    button.setAttribute('aria-pressed', 'true');
+    await ended;
+    clearTimeout(limit);
+    keys.abort();
+    stream.getTracks().forEach(track => track.stop());
+    void audio.close();
+    button.setAttribute('aria-pressed', 'false');
+    const clip = new Blob(chunks, { type: recorder.mimeType });
+    return keep && clip.size ? clip : null;
   }
 
-  function stop(cancel) {
-    if (phase !== 'listening') return;
-    cancelled = cancel;
-    clearTimeout(hardTimer);
-    cancelAnimationFrame(rafId);
-    btn.classList.remove('listening');
-    btn.setAttribute('aria-pressed', 'false');
-    meter.hidden = true;
-    phase = 'stopping';
-    try { rec.stop(); } catch { finish(null); }
-  }
-
-  async function finish(blob) {
-    releaseMic();
-    if (cancelled || !blob || !blob.size) {
-      input.placeholder = originalPlaceholder;
-      phase = 'idle';
-      return;
-    }
-    phase = 'transcribing';
-    input.placeholder = 'Transcribing…';
-    try {
-      const res = await fetch('/api/voice/transcribe', {
-        method: 'POST',
-        headers: { 'Content-Type': blob.type },
-        body: blob
-      });
-      const data = await res.json().catch(() => ({}));
-      if (cancelled) { phase = 'idle'; return; }
-      if (!res.ok || !data.ok) {
-        toast(data.error || `Voice search failed (HTTP ${res.status})`);
-      } else if (!data.text || !data.text.trim()) {
-        toast("Didn't catch that — try again");
-      } else {
-        input.value = data.text.trim();
-        input.focus();
-        input.dispatchEvent(new Event('input', { bubbles: true }));   // runs the normal search path
-      }
-    } catch {
-      toast('Voice search failed — is the Kinoir server running?');
-    }
-    input.placeholder = originalPlaceholder;
-    phase = 'idle';
-  }
-
-  async function start() {
-    if (phase !== 'idle') return;
-    input = $(panel.hidden ? '#search-input' : '#chat-input');
-    originalPlaceholder = input.placeholder;
-    cancelled = false;
-    phase = 'requesting';
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-    catch { phase = 'idle'; toast('Microphone unavailable — check permissions'); return; }
-
-    if (cancelled) { releaseMic(); phase = 'idle'; return; }
-    chunks = [];
-    const mimeType = MediaRecorder.isTypeSupported(MIME) ? MIME : '';
-    rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
-    rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
-    rec.onstop = () => finish(chunks.length ? new Blob(chunks, { type: rec.mimeType || MIME }) : null);
-
-    // Live level meter + silence detection via an analyser on the mic stream.
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (AC) {
-      audioCtx = new AC();
-      const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 512;
-      audioCtx.createMediaStreamSource(stream).connect(analyser);
-      const buf = new Uint8Array(analyser.fftSize);
-      silenceStart = 0;
-      const tick = now => {
-        analyser.getByteTimeDomainData(buf);
-        let sum = 0;
-        for (const v of buf) { const d = (v - 128) / 128; sum += d * d; }
-        const rms = Math.sqrt(sum / buf.length);
-        fill.style.width = Math.min(100, Math.round(rms * 350)) + '%';
-        if (rms < SILENCE_RMS) {
-          if (!silenceStart) silenceStart = now;
-          else if (now - silenceStart >= SILENCE_MS) { stop(false); return; }
-        } else silenceStart = 0;
-        rafId = requestAnimationFrame(tick);
-      };
-      rafId = requestAnimationFrame(tick);
-    }
-
-    rec.start();
-    phase = 'listening';
-    btn.classList.add('listening');
-    btn.setAttribute('aria-pressed', 'true');
-    meter.hidden = false;
-    input.placeholder = 'Listening…';
-    hardTimer = setTimeout(() => stop(false), HARD_LIMIT_MS);
-  }
-
-  btn.addEventListener('click', () => (phase === 'listening' ? stop(false) : start()));
-
-  // Capture phase so Enter/Escape while listening don't fall through to global nav.
-  document.addEventListener('keydown', e => {
-    if (phase === 'listening') {
-      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); stop(false); }
-      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); stop(true); }
-      return;
-    }
-    if (phase !== 'idle' || (e.key !== 'v' && e.key !== 'V') || e.metaKey || e.ctrlKey || e.altKey) return;
-    const t = e.target;
-    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.isContentEditable) return;
-    if ($('#modal-root')?.firstElementChild) return;
-    e.preventDefault();
-    start();
-  }, true);
+  button.onclick = async () => {
+    if (stop) { stop(false); return; }
+    button.disabled = true;
+    input.focus();
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null);
+    button.disabled = false;
+    if (!stream) { toast('Kinoir may not use the microphone. Allow it in System Settings, Privacy.'); return; }
+    input.placeholder = 'Listening';
+    const clip = await record(stream);
+    button.disabled = true;
+    input.placeholder = clip ? 'Writing it down' : hint;
+    const { text, error } = clip ? await writeDown(clip) : {};
+    input.placeholder = hint;
+    button.disabled = false;
+    if (!input.checkVisibility()) return;
+    if (error) toast(error);
+    if (!text) return;
+    input.value = text;
+    input.focus();
+    input.dispatchEvent(new Event('input', { bubbles: true }));    // runs the normal search
+  };
+  return button;
 }

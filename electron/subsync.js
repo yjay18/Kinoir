@@ -12,20 +12,24 @@ const STEP = 512 / 16000;
 const LIMIT = Math.round(12 / STEP);
 const RATES = [1, 1.001, 1/1.001, 25/24, 24/25, 25*1001/24000, 24000/(25*1001)];
 
-function readCues(text) {
-  function seconds(stamp) {
-    const [h,m,s] = stamp.replace(',', '.').split(':').map(Number);
-    return 3600*h + 60*m + s;
-  }
-  const spans = [];
+function dialogue(text) {
+  const seconds = stamp => stamp.replace(',', '.').split(':').reduce((n, v) => n * 60 + Number(v), 0);
+  const lines = [];
   for (const block of text.replace(/\r/g, '').split(/\n\n+/)) {
-    const match = block.match(/(\d+:\d\d:\d\d[.,]\d+) --> (\d+:\d\d:\d\d[.,]\d+)[^\n]*\n([\s\S]*)/);
-    if (!match || !match[3].replace(/<[^>]*>|\[[^\]]*\]|\([^)]*\)|\{[^}]*\}/g, '').match(/[\p{L}\p{N}]/u) || /[♪♫]/.test(match[3])) continue;
-    const a = seconds(match[1]), b = seconds(match[2]);
-    if (b > a && b - a <= 15) spans.push([a, b]);
+    const match = block.match(/((?:\d+:)?\d\d:\d\d[.,]\d+)\s+-->\s+((?:\d+:)?\d\d:\d\d[.,]\d+)[^\n]*\n([\s\S]*)/);
+    if (!match) continue;
+    const start = seconds(match[1]), end = seconds(match[2]);
+    const line = match[3].replace(/<[^>]*>|\{[^}]*\}/g, '').replace(/\s+/g, ' ').trim();
+    if (line && end > start) lines.push({ start, end, text: line });
   }
+  return lines.sort((a,b) => a.start - b.start);
+}
+
+function readCues(text) {
+  const spans = dialogue(text).filter(line => line.end - line.start <= 15 && !/[♪♫]/.test(line.text)
+    && /[\p{L}\p{N}]/u.test(line.text.replace(/\[[^\]]*\]|\([^)]*\)/g, ''))).map(line => [line.start, line.end]);
   const cues = [];
-  for (const [a,b] of spans.sort((u,v) => u[0] - v[0])) {
+  for (const [a,b] of spans) {
     const prev = cues.at(-1);
     if (prev && a <= prev[1]) prev[1] = Math.max(prev[1], b);
     else cues.push([a,b]);
@@ -189,7 +193,7 @@ async function analyze(file, { audio, sub }, signal) {
     const frames = await detectSpeech(pcm, signal);
     samples.push({ start: start - .064, frames }); // compensate for the speech detector's look-ahead
   }
-  return align(cues, samples) || { message: 'No reliable match · timing unchanged' };
+  return align(cues, samples) || { message: 'No reliable match, timing unchanged' };
 }
 
-module.exports = { analyze, align, readCues, sampleWindows };
+module.exports = { dialogue, analyze, align, readCues, sampleWindows };

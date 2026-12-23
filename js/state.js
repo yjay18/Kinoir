@@ -14,7 +14,7 @@ export const store = {
   },
   set(k, v) {
     try { localStorage.setItem('kinoir:' + k, JSON.stringify(v)); }
-    catch { toast('Browser storage is full — change not saved. Try smaller cover images.'); }
+    catch { toast('There is no room left to save this. Try smaller pictures.'); }
   }
 };
 
@@ -33,19 +33,18 @@ export const state = {
       braveKeyConfigured: false,
       allowOutsideSuggestions: false,
       useBraveSearch: false,
-      groupByGenre: true,
       groundToLibrary: true,
       alwaysPip: false,
+      skipMode: 'ask',
+      prefetch: 16,
       upNextSeconds: DEFAULT_UP_NEXT_DELAY,
       reduceEffects: false,
-      theme: 'nocturne',
       mediaRoots: [],
       spoilerMode: 'strict'
     },
     store.get('settings', {})),
   view: { name: 'home' },
-  searchQuery: '',
-  conciergeContext: null
+  searchQuery: ''
 };
 
 // migrate / normalise settings: old WebLLM (MLC) model ids -> local Ollama model
@@ -56,9 +55,6 @@ state.settings.allowOutsideSuggestions = Boolean(state.settings.allowOutsideSugg
 if (!UP_NEXT_DELAYS.includes(state.settings.upNextSeconds)) state.settings.upNextSeconds = DEFAULT_UP_NEXT_DELAY;
 state.settings.useBraveSearch = Boolean(state.settings.useBraveSearch &&
   (state.settings.braveKeyConfigured || state.settings.braveKey));
-state.settings.theme = ['nocturne', 'aurora', 'ember', 'ocean', 'graphite', 'daylight', 'system']
-  .includes(state.settings.theme) ? state.settings.theme : 'nocturne';
-
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
 export function sampleItems(items, limit) {
@@ -96,7 +92,7 @@ async function saveLibraryToDisk() {
   } catch {
     if (!diskSaveWarned && location.protocol !== 'file:') {
       diskSaveWarned = true;
-      toast('Disk autosave is unavailable — reopen Kinoir to restore library saving');
+      toast('Your library is not being saved to the disk. Open Kinoir again.');
     }
   }
 }
@@ -111,7 +107,6 @@ function flushLibrary() {
 }
 
 export function saveLibrary() {
-  state.conciergeContext = null;                  // invalidate cached Concierge snapshot
   clearTimeout(diskSaveTimer);
   diskSaveTimer = setTimeout(flushLibrary, 300);
 }

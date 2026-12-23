@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { resumeSeconds, watchFraction, formatClock, timeLeftLabel, nextEpisode } =
+const { resumeSeconds, watchFraction, formatClock, nextEpisode } =
   require('../js/watchpos.js');
 const { parseWatchLater } = require('../electron/nativeplay.js');
 
@@ -15,14 +15,11 @@ test('resume only mid-way through the same episode', () => {
   assert.equal(resumeSeconds({ s: 0, e: 0 }), 0);          // legacy entry
 });
 
-test('fraction, clock and time-left labels', () => {
+test('fraction and clock', () => {
   assert.equal(watchFraction({ pos: 30, dur: 120 }), 0.25);
   assert.equal(watchFraction({ pos: 30 }), 0);
   assert.equal(formatClock(2467), '41:07');
   assert.equal(formatClock(3725), '1:02:05');
-  assert.equal(timeLeftLabel({ pos: 600, dur: 3120 }), '42 min left');
-  assert.equal(timeLeftLabel({ pos: 60, dur: 5460 }), '1h 30m left');
-  assert.equal(timeLeftLabel({}), '');
 });
 
 test('next episode crosses seasons and skips unavailable ones', () => {

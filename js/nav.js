@@ -1,8 +1,9 @@
 /* ================= Keyboard navigation ================= */
 import { $, $$ } from './dom.js';
 import { state, isAirClient } from './state.js';
-import { render, goBack, playNextEpisode, dismissPlayerOverlay } from './views.js';
-import { openAddModal, openSettings, modalOpen, closeModal } from './modals.js';
+import { goBack, openView, playNextEpisode, dismissPlayerOverlay } from './views.js';
+import { openAddModal, modalOpen, closeModal } from './modals.js';
+import { openSettings } from './settings.js';
 import { toggleChat } from './concierge.js';
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -10,81 +11,50 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 document.addEventListener('keydown', () => document.body.classList.add('keyboard-nav'), true);
 document.addEventListener('pointerdown', () => document.body.classList.remove('keyboard-nav'), true);
 
+// CSS scroll-padding on the page and margins on the cells keep the target clear of the bar and the edges.
 function focusAndReveal(target) {
-  const reduced = reducedMotion.matches || document.body.classList.contains('reduce-effects');
-  const behavior = reduced ? 'instant' : 'smooth';
   target.focus({ preventScroll: true });
-  const row = target.closest('.row');
-  if (!row || !target.matches('.card')) {
-    target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior });
-    return;
-  }
-
-  const card = target.getBoundingClientRect();
-  const shelf = row.getBoundingClientRect();
-  // Include the final focus scale even while its transition is still starting.
-  const halfWidth = Math.max(card.width, target.offsetWidth * (reduced ? 1 : 1.045)) / 2;
-  const center = card.left + card.width / 2;
-  const left = center - halfWidth - 8;
-  const right = center + halfWidth + 8;
-  const scrollX = left < shelf.left ? left - shelf.left : Math.max(0, right - shelf.right);
-  if (scrollX) row.scrollBy({ left: scrollX, behavior });
-
-  const label = target.querySelector('.card-label');
-  const expanded = label ? Math.max(0, label.scrollHeight - label.clientHeight) : 0;
-  const top = card.top - (reduced ? 4 : 20);
-  const bottom = card.bottom + expanded + 12;
-  const headerBottom = document.querySelector('.topbar')?.getBoundingClientRect().bottom || 0;
-  const visibleTop = headerBottom + 12;
-  const scrollY = top < visibleTop ? top - visibleTop : Math.max(0, bottom - innerHeight);
-  if (scrollY) window.scrollBy({ top: scrollY, behavior });
+  target.scrollIntoView({ block: 'nearest', inline: 'nearest',
+    behavior: reducedMotion.matches || state.settings.reduceEffects ? 'instant' : 'smooth' });
 }
 
 export function focusFirst() {
   if ($('#modal-root').firstElementChild || !$('#chat-panel').hidden) return;
-  const el = $('#view .focusable');
-  if (el) focusAndReveal(el);
+  $('#view .focusable')?.focus({ preventScroll: true });
 }
 
 function moveFocus(dx, dy) {
   const rows = $$('#view [data-navrow]')
-    .filter(r => !r.closest('[hidden]'))
-    .map(r => $$('.focusable', r).filter(el => !el.disabled && !el.closest('[hidden]'))).filter(r => r.length);
+    .map(row => $$('.focusable', row).filter(el => !el.disabled && el.closest('[data-navrow]') === row && el.checkVisibility()))
+    .filter(row => row.length);
   if (!rows.length) return;
-  let ri = rows.findIndex(r => r.includes(document.activeElement));
-  let ci = ri >= 0 ? rows[ri].indexOf(document.activeElement) : 0;
-  if (ri < 0) { focusAndReveal(rows[0][0]); return; }
-  if (dy && document.activeElement.closest('.card-grid')) {      // wrapped grid: step to the card above/below
-    const here = document.activeElement.getBoundingClientRect();
-    const target = rows[ri].map(el => [el, el.getBoundingClientRect()])
+  const at = document.activeElement;
+  const row = rows.findIndex(cells => cells.includes(at));
+  if (row < 0) { focusAndReveal(rows[0][0]); return; }
+  const col = rows[row].indexOf(at);
+  if (dy && at.closest('.card-grid')) {          // a wrapped grid: the card above or below
+    const here = at.getBoundingClientRect();
+    const target = rows[row].map(el => [el, el.getBoundingClientRect()])
       .filter(([, r]) => Math.abs(r.left - here.left) < 8 && (r.top - here.top) * dy > 8)
       .sort(([, a], [, b]) => (a.top - b.top) * dy)[0];
     if (target) { focusAndReveal(target[0]); return; }
   }
-  if (dy) ri = Math.min(rows.length - 1, Math.max(0, ri + dy));
-  if (dx) ci = Math.min(rows[ri].length - 1, Math.max(0, ci + dx));
-  ci = Math.min(ci, rows[ri].length - 1);
-  const target = rows[ri][ci];
-  focusAndReveal(target);
+  const cells = rows[Math.min(rows.length - 1, Math.max(0, row + dy))];
+  focusAndReveal(cells[Math.min(cells.length - 1, Math.max(0, col + dx))]);
 }
 
-function isTyping(e) {
-  return ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName);
-}
+const isTyping = el => el.matches('textarea, select, input:not([type=checkbox])');
 
 document.addEventListener('keydown', e => {
-  if ($('#library-menu')?.matches(':popover-open')) return;
-  // Escape works everywhere
+  if ($(':popover-open')) return;                 // an open menu closes itself on Escape
   if (e.key === 'Escape') {
-    if (modalOpen()) { closeModal(); return; }
-    if (!$('#chat-panel').hidden) { toggleChat(false); return; }
-    if (isTyping(e)) { e.target.blur(); focusFirst(); return; }
-    if (dismissPlayerOverlay()) return;
-    if (state.view.name !== 'home') { goBack(); return; }
+    if (modalOpen()) closeModal();
+    else if (!$('#chat-panel').hidden) toggleChat(false);
+    else if (isTyping(e.target) && e.target.type !== 'range') { e.target.blur(); focusFirst(); }
+    else if (!dismissPlayerOverlay() && !$('#btn-back').hidden) goBack();
     return;
   }
-  if (modalOpen()) return;                    // native Tab/Enter inside modals
-  if (isTyping(e)) return;                    // don't hijack typing
+  if (modalOpen() || isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
   if (state.view.name === 'picker' && e.key.startsWith('Arrow')) return;   // the picker swipes with arrows
 
   switch (e.key) {
@@ -92,13 +62,15 @@ document.addEventListener('keydown', e => {
     case 'ArrowRight': e.preventDefault(); moveFocus(1, 0);  break;
     case 'ArrowUp':    e.preventDefault(); moveFocus(0, -1); break;
     case 'ArrowDown':  e.preventDefault(); moveFocus(0, 1);  break;
-    case 'Backspace':  if (state.view.name !== 'home') goBack(); break;
+    case 'Enter':      if (e.target.matches('[type=checkbox]')) e.target.click(); break;
+    case 'Backspace':  if (!$('#btn-back').hidden) goBack(); break;
     case '/': e.preventDefault(); $('#search-input').focus(); break;
     case 'a': case 'A': if (!isAirClient) openAddModal(); break;
     case 'c': case 'C': toggleChat(); break;
     case 's': case 'S': if (!isAirClient) openSettings(); break;
-    case 'p': case 'P': state.view = { name: 'picker' }; render(); break;
+    case 'p': case 'P': openView({ name: 'picker' }); break;
     case 'n': case 'N': playNextEpisode(); break;
+    case 'v': case 'V': $('.topbar .voice')?.click(); break;
     case 'h': case 'H': $('#brand').click(); break;
     case 'e': case 'E': if (!isAirClient && state.view.name === 'detail') openAddModal(state.view.id); break;
   }

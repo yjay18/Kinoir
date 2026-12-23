@@ -2,17 +2,26 @@
    Starts the internal HTTP backend, then opens a native window pointed at it.
    External http(s) links (Google Drive) open in the user's default browser. */
 
+// A read from Google Drive can hold one of Node's four file threads for seconds; without spares everything else waits too.
+process.env.UV_THREADPOOL_SIZE ||= '16';
+
 const { app, BrowserWindow, shell, Menu, ipcMain, dialog, safeStorage } = require('electron');
 const { spawn } = require('child_process');
-const crypto = require('crypto');
+const { phones } = require('./phones');
+const { network } = require('./network');
+const { neighbours } = require('./segments');
+const { screenPlayer } = require('./screen');
+const { recapSources } = require('../js/watchpos.js');
+const { moments, planFilm, still, previouslyOn } = require('./film');
 const path = require('path');
+const os = require('os');
 const fs = require('fs');
 const { startServer, readLibrary } = require('./server');
 const media = require('./media');
 const nativeplay = require('./nativeplay');
 const mpvembed = require('./mpvembed');
 const onlinesubs = require('./onlinesubs');
-const previews = require('./previews');
+const { createPreviewStore } = require('./previews');
 const subtitles = require('./subtitles');
 const ai = require('./ai');
 const drive = require('./drive');
@@ -56,7 +65,7 @@ function saveMainPreferences(prefs) {
   try {
     fs.mkdirSync(path.dirname(APP_PREFS_PATH), { recursive: true });
     const tmp = `${APP_PREFS_PATH}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(prefs, null, 2) + '\n', 'utf8');
+    fs.writeFileSync(tmp, JSON.stringify(prefs, null, 2) + '\n', {mode:0o600});
     fs.renameSync(tmp, APP_PREFS_PATH);
   } catch { /* the session still works even if preferences cannot persist */ }
 }
@@ -83,53 +92,55 @@ function storeSecret(name, value) {
 const readBraveKey = () => readSecret('brave');
 const storeBraveKey = value => storeSecret('brave', value);
 
-const AI_PROVIDERS = ['auto', 'antigravity', 'anthropic', 'openai', 'ollama'];
+const AI_PROVIDERS = ['auto', ...ai.KEY_PROVIDERS, 'antigravity', 'ollama'];
 
-// models.anthropic / models.openai are the chat models; *Quick are optional
-// faster models for background jobs, falling back to the chat model when empty.
-const MODEL_SLOTS = ['antigravity', 'anthropic', 'openai', 'anthropicQuick', 'openaiQuick'];
+// The plain slots are the chat models; *Quick are optional faster models for
+// background jobs, falling back to the chat model when empty.
+const MODEL_SLOTS = ['ollama', 'antigravity', ...ai.KEY_PROVIDERS.flatMap(name => [name, `${name}Quick`])];
 
 function aiSettings() {
   const saved = mainPreferences.ai || {};
   return {
+    askProvider: AI_PROVIDERS.includes(saved.askProvider) ? saved.askProvider : 'gemini',
     provider: AI_PROVIDERS.includes(saved.provider) ? saved.provider : 'auto',
     models: { ...ai.DEFAULT_MODELS, ...(saved.models || {}) }
   };
 }
 
-/* The provider a request actually uses: an API with a key first ("auto"),
-   local Ollama when no key is set or the user picked it. */
+const aiCandidates = task => ai.candidates(aiSettings(), readSecret, task);
+
 /* Startup check that never touches the keychain (it may not answer this early):
    local AI is needed only when picked, or when no API key is saved at all. */
 function needsLocalAi() {
-  const { provider } = aiSettings();
-  if (provider === 'ollama') return true;
-  const names = provider === 'auto' ? ['anthropic', 'openai'] : [provider];
-  return !names.some(name => mainPreferences[`${name}KeyEncrypted`]);
-}
-
-function resolveAi(task = 'chat') {
-  const { provider, models } = aiSettings();
-  if (provider === 'antigravity') return { provider, key: readSecret(provider), model: models.antigravity };
-  const order = provider === 'auto' ? ['anthropic', 'openai'] : [provider];
-  for (const name of order) {
-    if (name === 'ollama') break;
-    const key = readSecret(name);
-    const model = (task === 'quick' && models[`${name}Quick`]) || models[name];
-    if (key && model) return { provider: name, model, key };
-  }
-  return { provider: 'ollama' };
+  return aiSettings().provider === 'ollama' || aiSettings().askProvider === 'ollama' ||
+    ![...ai.KEY_PROVIDERS, 'antigravity'].some(name => mainPreferences[`${name}KeyEncrypted`]);
 }
 
 const mainPreferences = loadMainPreferences();
-const serverRuntime = {
-  packsRoot: PACKS_ROOT,
-  ai: { resolve: resolveAi, openaiKey: () => readSecret('openai') },   // OpenAI also serves voice search
-  resourcesDir: process.resourcesPath,
-  air: {
-    enabled: Boolean(mainPreferences.airEnabled),
-    token: crypto.randomBytes(24).toString('base64url')
+const paired = phones(mainPreferences.phones || {enabled:mainPreferences.airEnabled}, data => {
+  mainPreferences.phones = data;
+  saveMainPreferences(mainPreferences);
+});
+function filmProvider() {
+  const { askProvider, models } = aiSettings();
+  if (askProvider === 'auto') {
+    const active = aiCandidates()[0];
+    return active.provider === 'ollama' ? {...active,model:models.ollama || 'llama3.2'} : active;
   }
+  if (askProvider === 'ollama') return {provider:'ollama', model:models.ollama || 'llama3.2'};
+  const key = readSecret(askProvider);
+  if (key && (models[askProvider] || askProvider === 'antigravity'))
+    return {provider:askProvider, key, model:models[askProvider]};
+}
+const screen = screenPlayer(mpvembed, event => mainWindow?.webContents.send('embedded-event', event),
+  () => mainPreferences, filmProvider);
+const serverRuntime = {
+  previews: createPreviewStore(DATA_ROOT, mainPreferences.previewFolder),
+  adsFolder: () => mainPreferences.adsFolder,
+  packsRoot: PACKS_ROOT,
+  ai: { candidates: aiCandidates, openaiKey: () => readSecret('openai') },   // OpenAI also serves voice search
+  resourcesDir: process.resourcesPath,
+  air: paired, screen
 };
 
 function prepareDataDir() {
@@ -169,12 +180,12 @@ ipcMain.handle('pick-folder', async () => {
 });
 
 // Native playback of a local file (mpv / IINA / VLC / system), plays MKV/AVI/anything.
-async function isApprovedLibraryVideo(fp) {
+async function isApprovedLibraryVideo(fp, entries) {
   if (!fp || !path.isAbsolute(fp)) return false;
   const resolved = path.resolve(fp);
   if (approvedVideoPaths.has(resolved)) return true;
   try {
-    const library = await readLibrary(DATA_ROOT);
+    const library = entries || await readLibrary(DATA_ROOT);
     return library.some(item => item.localPath && path.resolve(item.localPath) === resolved ||
       (item.seasons || []).some(season => (season.episodes || []).some(episode =>
         episode.localPath && path.resolve(episode.localPath) === resolved)));
@@ -193,30 +204,63 @@ ipcMain.handle('play-native', async (_e, { path: fp, title, playlist, pip } = {}
 });
 // First choice for local files: mpv inside the Kinoir window. A failure here is
 // reported back so the renderer can fall back to IINA, then the in-app player.
-let embeddedRequest = 0;
+let embeddedRequest = 0, editor;
 let embeddedRequestId = null;
+let opening = new AbortController(), warming = new AbortController();
 function stopEmbeddedPlayer(restore = true) {
   embeddedRequest++;
+  opening.abort();
+  screen.stop();
   return mpvembed.stop(restore);
 }
 
-ipcMain.handle('play-embedded', async (_e, { path: fp, title, start, pip, hasNext, requestId, episode, series, autoSync } = {}) => {
+// What a film opens with, when it is still online: 0 is the beginning, null a time without a known place in the file.
+async function fetchOpening(file, start, byte, signal, progress) {
+  if ((await drive.driveState([file]))[file] !== 'online') return;
+  const at = Number(start) > 0 ? (Number.isSafeInteger(byte) && byte > 0 ? byte : null) : 0;
+  await drive.prebuffer(file, { at }, signal, progress);
+}
+
+// A title page is open: have the start of its film here before Play is pressed. Called without a path to give up.
+ipcMain.handle('warm-video', async (_e, { path: fp, start, byte } = {}) => {
+  warming.abort();
+  const { signal } = warming = new AbortController();
+  if (mpvembed.isOpen() || !drive.isDrivePath(fp) || !await isApprovedLibraryVideo(fp) || signal.aborted) return;
+  await fetchOpening(path.resolve(fp), start, byte, signal).catch(() => {});
+});
+
+ipcMain.handle('play-embedded', async (_e, { path: fp, title, start, pip, hasNext, requestId, episode, series, autoSync, station } = {}) => {
   const request = ++embeddedRequest;
   embeddedRequestId = requestId;
+  warming.abort();
+  opening.abort();
+  const { signal } = opening = new AbortController();
   try {
     if (!Number.isSafeInteger(requestId) || requestId <= 0) throw new Error('invalid playback request');
     if (!mainWindow) throw new Error('no window');
+    editor?.abort();
     mpvembed.prepareReplacement();
-    if (!await isApprovedLibraryVideo(fp)) throw new Error('file is not part of the saved library');
+    const library = series ? await readLibrary(DATA_ROOT) : null;
+    if (!await isApprovedLibraryVideo(fp,library)) throw new Error('file is not part of the saved library');
     if (request !== embeddedRequest) return { ok: false, cancelled: true };
-    const playing = await mpvembed.play(mainWindow, path.resolve(fp), { title: String(title || ''), start: Number(start) || 0, pip: Boolean(pip), hasNext: Boolean(hasNext), requestId, episode: String(episode || ''), series, autoSync: autoSync === true },
-      PACKS_ROOT, event => mainWindow?.webContents.send('embedded-event', event));
+    const file = path.resolve(fp);
+    const busy = os.loadavg()[0] > 2 * os.cpus().length;
+    const ready = fetchOpening(file, start, station?.byte, signal, (got, need, asking) =>
+      mainWindow?.webContents.send('embedded-event', { type: 'opening', requestId, got, need, asking, busy }))
+      .catch(err => { throw Object.assign(new Error(drive.plainError(err)), { drive: true }); });
+    ready.catch(() => {});           // the player may stop before it looks
+    screen.start({ file, title, episode, requestId, start, show:Boolean(series),
+      ...(series && !station?.channel ? neighbours(library,fp,series) : {}),
+      skipMode:station?.channel && station?.skipMode==='auto' ? 'ask' : station?.skipMode, prefetch:station?.prefetch,
+      channel:station?.channel, crt:station?.crt, art:station?.art, cast:station?.cast, plan:station?.plan });
+    const playing = await mpvembed.play(mainWindow, file, { ready, title: String(title || ''), start: Number(start) || 0, pip: Boolean(pip), hasNext: Boolean(hasNext), requestId, episode: String(episode || ''), series, autoSync: autoSync === true, estimated:station?.estimated },
+      PACKS_ROOT, screen.event, screen.event);
     return { ok: playing, cancelled: !playing };
   }
-  catch (err) { return { ok: false, cancelled: request !== embeddedRequest, error: String(err.message || err) }; }
+  catch (err) { return { ok: false, cancelled: request !== embeddedRequest, error: String(err.message || err), drive: err.drive }; }
 });
 ipcMain.handle('stop-embedded', (_e, restore) => stopEmbeddedPlayer(restore !== false));
-ipcMain.handle('hide-embedded', () => { mpvembed.hide(); });
+ipcMain.handle('hide-embedded', () => { screen.stop(); mpvembed.hide(); });
 if (process.env.KINOIR_MPV_LOG) ipcMain.handle('embedded-command', (_e, args) => mpvembed.command(args));   // debugging aid
 ipcMain.handle('embedded-pip', () => { mpvembed.togglePip(); });
 ipcMain.handle('embedded-right', (_e, px) => { mpvembed.setRight(px); });
@@ -261,14 +305,21 @@ ipcMain.handle('open-external-file', async (_e, { path: fp } = {}) => {
   catch (err) { return { ok: false, error: String(err.message || err) }; }
 });
 
+ipcMain.handle('preview-folder', async (_e, open) => {
+  const folder = serverRuntime.previews.dir;
+  const available = await fs.promises.stat(folder).then(st => st.isDirectory(), () => false);
+  if (open && available) await shell.openPath(folder);
+  return {folder,available};
+});
+
 // Finder is the trusted path-selection surface for a custom teaser source.
 ipcMain.handle('build-preview-from-file', async (_e, { id, path: fp } = {}) => {
   try {
     if (!/^[\w-]+$/.test(String(id || ''))) throw new Error('invalid title id');
     if (!await isApprovedLibraryVideo(fp)) throw new Error('choose this video through Kinoir first');
     if (!fp || !fs.statSync(fp).isFile()) throw new Error('video file not found');
-    await previews.buildPreview(DATA_ROOT, id, fp);
-    return { ok: true, preview: previews.previewKey(id) };
+    const entry = await serverRuntime.previews.build(id, fp);
+    return { ok: true, preview: entry.file };
   } catch (err) { return { ok: false, error: String(err.message || err) }; }
 });
 
@@ -311,8 +362,10 @@ async function createWindow() {
     height: 860,
     minWidth: 900,
     minHeight: 600,
-    backgroundColor: '#05060b',
+    backgroundColor: '#04080e',
     title: 'Kinoir',
+    titleBarStyle: 'hidden',
+    trafficLightPosition: mpvembed.BAR_BUTTONS,
     fullscreenable: process.platform !== 'darwin',
     show: false,
     webPreferences: {
@@ -560,41 +613,66 @@ ipcMain.handle('open-component-page', async (_event, component) => {
   return { ok: true };
 });
 
-function networkAddress() {
-  const interfaces = require('os').networkInterfaces();
-  const candidates = [];
-  for (const [name, list] of Object.entries(interfaces))
-    for (const iface of list || [])
-      if (iface.family === 'IPv4' && !iface.internal)
-        candidates.push({ name, address: iface.address });
-  const isPrivate = address => /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(address);
-  candidates.sort((a, b) => (isPrivate(b.address) - isPrivate(a.address)) ||
-    (/^en/.test(b.name) - /^en/.test(a.name)));
-  return candidates[0]?.address || '127.0.0.1';
-}
-
 function airStatus() {
-  const ip = networkAddress();
-  const port = serverInfo?.port || Number(process.env.KINOIR_PORT || process.env.LINKFLIX_PORT) || 4174;
-  const baseUrl = ip === '127.0.0.1' ? '' : `http://${ip}:${port}`;
-  return {
-    enabled: serverRuntime.air.enabled,
-    available: Boolean(baseUrl),
-    url: baseUrl,
-    pairUrl: serverRuntime.air.enabled && baseUrl
-      ? `${baseUrl}/pair/${serverRuntime.air.token}` : ''
-  };
+  const { address, vpn } = network();
+  const url = address ? `http://${address}:${serverInfo?.port || 4174}` : '';
+  const {link,...status} = paired.status();
+  return {...status, available:Boolean(url), vpn, url, pairUrl:status.enabled && url ? `${url}/pair/${link}` : ''};
 }
 
-ipcMain.handle('get-air-status', () => airStatus());
-ipcMain.handle('set-air-enabled', (_event, enabled) => {
-  const next = Boolean(enabled);
-  if (next && !serverRuntime.air.enabled)
-    serverRuntime.air.token = crypto.randomBytes(24).toString('base64url');
-  serverRuntime.air.enabled = next;
-  mainPreferences.airEnabled = next;
-  saveMainPreferences(mainPreferences);
+ipcMain.handle('get-air-status', airStatus);
+ipcMain.handle('set-air', (_e, settings) => {
+  if (settings.forget) paired.forget(settings.forget);
+  else paired.set(settings);
   return airStatus();
+});
+ipcMain.handle('ad-started', (_e, id, clip) => screen.adStarted(id,clip));
+ipcMain.handle('screen-control', (_e, action) => screen.control(action));
+ipcMain.handle('uncover', (_e, id) => screen.uncover(id));
+ipcMain.handle('film-frame', (_e, id, at) => screen.frame(id, Number.isFinite(at) ? at : undefined));
+ipcMain.handle('ask-film', (_e, question) => screen.ask(question));
+ipcMain.handle('previously-on', async (_e,id,position,seen) => {
+  const item = (await readLibrary(DATA_ROOT)).find(i=>i.id===id);
+  const keys = new Set(seen);
+  const sources = recapSources(item,position).filter(({s,e})=>keys.has(s+'/'+e));
+  if (!sources.length) return null;
+  return previouslyOn(sources,filmProvider(),AbortSignal.timeout(30000)).catch(()=>null);
+});
+ipcMain.handle('ad-settings', async (_e, options = {}) => {
+  if (options.choose) {
+    const r = await dialog.showOpenDialog(mainWindow, {title:'Choose your ads folder', properties:['openDirectory']});
+    if (!r.canceled) mainPreferences.adsFolder = r.filePaths[0];
+  }
+  if (options.ads) mainPreferences.ads = options.ads;
+  if (options.choose || options.ads) saveMainPreferences(mainPreferences);
+  return { ...await screen.refresh(), ads:mainPreferences.ads || {} };
+});
+ipcMain.handle('plan-film', async (_e,id,minutes) => {
+  editor?.abort();
+  if (!id || ![30,45,60].includes(minutes)) return null;
+  const task = editor = new AbortController();
+  const item = (await readLibrary(DATA_ROOT)).find(i=>i.id===id && i.type==='movie');
+  if (!item?.localPath || task.signal.aborted) return null;
+  return planFilm(item.localPath,minutes,task.signal).catch(()=>null);
+});
+let search;
+ipcMain.handle('moments', async (_e, query) => {
+  search?.abort();
+  const task = search = new AbortController();
+  if (typeof query !== 'string' || query.length < 2) return [];
+  const library = await readLibrary(DATA_ROOT);
+  const hits = await moments(library,query.slice(0,200),task.signal).catch(() => []);
+  const sources = new Map(library.map(item => [item.id,item]));
+  task.frames = hits.map(hit => {
+    const item = sources.get(hit.id);
+    const file = item.type === 'show' ? item.seasons[hit.s].episodes[hit.e].localPath : item.localPath;
+    return {file,at:hit.start};
+  });
+  return hits;
+});
+ipcMain.handle('moment-frame', (_e,index) => {
+  const match = Number.isInteger(index) && search?.frames?.[index];
+  return match ? still(match.file,match.at,search.signal,360).catch(()=>null) : null;
 });
 
 ipcMain.handle('get-secret-status', () => ({ braveKey: Boolean(readBraveKey()) }));
@@ -603,29 +681,30 @@ ipcMain.handle('set-brave-key', (_event, value) => {
   catch (error) { return { ok: false, error: String(error.message || error) }; }
 });
 ipcMain.handle('get-ai-settings', () => {
-  const { provider, models } = aiSettings();
-  return { provider, models, active: resolveAi().provider,
+  const { provider, askProvider, models } = aiSettings();
+  return { provider, askProvider, models, active: aiCandidates()[0].provider,
     antigravityInstalled: require('./antigravity').installed(),
-    keys: { antigravity: Boolean(readSecret('antigravity')), anthropic: Boolean(readSecret('anthropic')), openai: Boolean(readSecret('openai')) } };
+    keys: Object.fromEntries([...ai.KEY_PROVIDERS, 'antigravity'].map(name => [name, Boolean(readSecret(name))])) };
 });
-ipcMain.handle('set-ai-settings', (_event, { provider, models } = {}) => {
+ipcMain.handle('set-ai-settings', (_event, { provider, askProvider, models } = {}) => {
   const current = aiSettings();
   const clean = {};
   for (const slot of MODEL_SLOTS)
     clean[slot] = String(models?.[slot] ?? current.models[slot] ?? '').trim().slice(0, 100);
-  mainPreferences.ai = { provider: AI_PROVIDERS.includes(provider) ? provider : current.provider, models: clean };
+  mainPreferences.ai = { askProvider: AI_PROVIDERS.includes(askProvider) ? askProvider : current.askProvider,
+    provider: AI_PROVIDERS.includes(provider) ? provider : current.provider, models: clean };
   saveMainPreferences(mainPreferences);
-  const active = resolveAi().provider;
-  if (active === 'ollama') void startOllama();      // switched to local: bring it up now
+  const active = aiCandidates()[0].provider;
+  if (active === 'ollama' || askProvider === 'ollama') void startOllama();      // switched to local: bring it up now
   return { ok: true, active };
 });
 ipcMain.handle('set-ai-key', (_event, { provider, key } = {}) => {
-  if (!['anthropic', 'openai', 'antigravity'].includes(provider)) return { ok: false, error: 'unknown provider' };
+  if (![...ai.KEY_PROVIDERS, 'antigravity'].includes(provider)) return { ok: false, error: 'unknown provider' };
   try { storeSecret(provider, key); return { ok: true, configured: Boolean(readSecret(provider)) }; }
   catch (error) { return { ok: false, error: String(error.message || error) }; }
 });
 ipcMain.handle('list-ai-models', async (_event, provider) => {
-  const key = ['anthropic', 'openai'].includes(provider) ? readSecret(provider) : '';
+  const key = ai.KEY_PROVIDERS.includes(provider) ? readSecret(provider) : '';
   if (!key) return { ok: false, models: [], error: 'Add a key first' };
   try { return { ok: true, models: await ai.listModels(provider, key) }; }
   catch (error) { return { ok: false, models: [], error: String(error.message || error) }; }
@@ -690,7 +769,41 @@ ipcMain.handle('open-release-page', async (_event, url) => {
   return { ok: true };
 });
 
+// Configure the provider from a password manager without putting its key in argv or starting a player.
+const configureAsk = process.argv.indexOf('--configure-ask');
+if (configureAsk !== -1 && process.platform === 'darwin') app.setActivationPolicy('prohibited');
+
+async function configureFilm() {
+  const [provider,model] = process.argv.slice(configureAsk+1);
+  if (!ai.KEY_PROVIDERS.includes(provider) || !/^[a-zA-Z0-9._-]{1,100}$/.test(model || '') || process.stdin.isTTY)
+    throw new Error('Expected a key on stdin and a provider and model name');
+  let key = '';
+  for await (const chunk of process.stdin) {
+    key += chunk;
+    if (key.length > 4096) throw new Error('Key too long');
+  }
+  key = key.trim();
+  if (!key || /\s/.test(key)) throw new Error('Expected a single API key');
+  const current = mainPreferences.ai || {};
+  mainPreferences.ai = {...current, askProvider:provider, models:{...current.models,[provider]:model}};
+  storeSecret(provider,key);
+  const saved = loadMainPreferences();
+  if (saved.ai?.askProvider !== provider || saved.ai?.models?.[provider] !== model ||
+    saved[`${provider}KeyEncrypted`] !== mainPreferences[`${provider}KeyEncrypted`] || readSecret(provider) !== key)
+    throw new Error('Settings verification failed');
+  const intact = ai.KEY_PROVIDERS.every(name => !saved[`${name}KeyEncrypted`] || Boolean(readSecret(name)));
+  console.log(`Ask the Film saved and verified (${provider}, ${model}). Other saved providers readable: ${intact}.`);
+}
+
 app.whenReady().then(async () => {
+  if (configureAsk !== -1) {
+    try { await configureFilm(); app.exit(0); }
+    catch {
+      console.error('Could not configure Ask the Film. Check the provider, model, input and macOS Keychain access.');
+      app.exit(1);
+    }
+    return;
+  }
   prepareDataDir();
   resolveFfmpeg();
   buildMenu();
@@ -710,8 +823,7 @@ app.on('before-quit', event => {
   event.preventDefault();
   quitting = true;
   if (ollamaProcess) { try { ollamaProcess.kill(); } catch {} }
-  try { media.killAllSessions(); } catch { /* nothing to clean */ } 
-  try { subtitles.cleanup(); } catch { /* nothing to clean */ }
+  try { media.killAllSessions(); } catch { /* nothing to clean */ }
   drive.cancelAll();
   // Keep AppKit's main loop alive until mpv has closed its Cocoa window.
   void stopEmbeddedPlayer().finally(() => app.quit());

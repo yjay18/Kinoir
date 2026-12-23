@@ -1,14 +1,14 @@
 /* ================= AI Concierge ================= */
 import { state, store, saveSettings, saveLibrary, isAirClient } from './state.js';
-import { $, esc, toast } from './dom.js';
+import { $, esc, icon, toast } from './dom.js';
 import { artworkFor, episodeImage, wideImage } from './artwork.js';
-import { coverSrc, gradientFor } from './covers.js';
+import { coverSrc } from './covers.js';
 import { episodeCode, formatShowDates, timeBudget, viewingMinutes } from './format.js';
 import { llmStream } from './ai.js';
-import { itemRecommendationProfile } from './taxonomy.js';
+import { itemCategories, itemRecommendationProfile } from './taxonomy.js';
 import { braveContext, wantsWebContext } from './metadata.js';
 import { focusFirst } from './nav.js';
-import { render, playItem, playEpisode, rememberWatchPosition, removeFromContinueWatching } from './views.js';
+import { render, openTitle, playItem, playEpisode, rememberWatchPosition, removeFromContinueWatching } from './views.js';
 import { createSmartRow, removeSmartRow } from './smartrows.js';
 import { isActionIntent, stripActionLines, parseActionLines, validateAction } from './chat-actions.js';
 import {
@@ -50,27 +50,9 @@ function scheduleRenderChat() {
 
 /* ---------- suggestion scope UI ---------- */
 export function syncSuggestionScopeUi() {
-  const outside = state.settings.allowOutsideSuggestions;
-  const btn = $('#btn-scope');
-  if (btn) {
-    btn.classList.toggle('outside', outside);
-    btn.textContent = outside ? 'Allow outside ideas ✓' : 'Library only ✓';
-    btn.title = outside
-      ? 'Outside suggestions enabled'
-      : 'Library-only suggestions';
-  }
-  $('#chat-scope-library')?.classList.toggle('active', !outside);
-  $('#chat-scope-outside')?.classList.toggle('active', outside);
-  const sub = $('#chat-sub');
-  if (sub) sub.textContent = outside
-    ? (state.settings.useBraveSearch && braveConfigured()
-      ? 'Outside suggestions · Brave context on'
-      : 'Outside suggestions · model knowledge')
-    : 'Your library only';
-  const input = $('#chat-input');
-  if (input) input.placeholder = outside
-    ? 'Ask for library or outside ideas…'
-    : 'Ask from your library…';
+  const outside = Boolean(state.settings.allowOutsideSuggestions);
+  $('#chat-scope-library')?.setAttribute('aria-pressed', String(!outside));
+  $('#chat-scope-outside')?.setAttribute('aria-pressed', String(outside));
 }
 
 export function setOutsideSuggestions(enabled) {
@@ -78,17 +60,12 @@ export function setOutsideSuggestions(enabled) {
   saveSettings();
   syncSuggestionScopeUi();
   if (!$('#chat-panel')?.hidden) renderChat();
-  toast(state.settings.allowOutsideSuggestions
-    ? (state.settings.useBraveSearch && braveConfigured()
-      ? 'Outside suggestions on — Brave context enabled'
-      : 'Outside suggestions on — using model knowledge')
-    : 'Library-only suggestions on');
 }
 
 /* ---------- title in focus & spoiler mode ---------- */
-const spoilerLabels = { strict: 'Spoiler-safe', light: 'Light spoilers', off: 'Spoilers on' };
+const spoilerLabels = { strict: 'No spoilers', light: 'Light spoilers', off: 'Spoilers allowed' };
 const spoilerMode = () => (spoilerLabels[state.settings.spoilerMode] ? state.settings.spoilerMode : 'strict');
-let dismissedFocusId = null;    // ✕ on the chip: ignore this title until another one is opened
+let dismissedFocusId = null;    // closed on the chip: ignore this title until another one is opened
 let focusChipKey = '';
 
 const later = (a, b) => (!a ? b : !b ? a : a.s > b.s || (a.s === b.s && a.e >= b.e) ? a : b);
@@ -208,37 +185,38 @@ function syncFocusChip() {
   const el = focusChip();
   const item = focusedItem();
   const here = item?.type === 'show' ? showPosition(item, progressSummary(item)).here : null;
-  const label = item ? `${item.title}${here ? ` · ${episodeCode(item, here.s, here.e, ' ')}` : ''}` : '';
+  const label = item ? `${item.title}${here ? ` ${episodeCode(item, here.s, here.e)}` : ''}` : '';
   const key = `${label}|${spoilerMode()}`;
   if (key === focusChipKey) return;
   focusChipKey = key;
   el.hidden = !item;
   if (!item) { el.innerHTML = ''; return; }
   const mode = spoilerLabels[spoilerMode()];
-  el.innerHTML = `<span class="chat-focus-title" title="The Concierge knows you're on this">${esc(label)}</span>
-    <button type="button" class="chat-focus-spoilers focusable" data-focus-action="spoilers"
-      aria-label="${esc(mode)}. Change spoiler mode">${esc(mode)}</button>
-    <button type="button" class="chat-focus-close focusable" data-focus-action="dismiss"
-      aria-label="Stop talking about ${esc(item.title)}">✕</button>`;
+  el.innerHTML = `<b>${esc(label)}</b>
+    <button type="button" class="focusable" data-focus-action="spoilers" title="Change how much the Concierge may give away">${esc(mode)}</button>
+    <button type="button" class="focusable" data-focus-action="dismiss" aria-label="Stop talking about ${esc(item.title)}">${icon('x')}</button>`;
 }
 
 /* ---------- chat panel ---------- */
-export function toggleChat(open) {
+let before;                      // what had the keyboard when the panel opened
+export function toggleChat(open = $('#chat-panel').hidden) {
   const panel = $('#chat-panel');
-  const wasOpen = !panel.hidden;
-  panel.hidden = open === undefined ? !panel.hidden : !open;
-  if (wasOpen && panel.hidden) clearChat();
-  $('#btn-chat').setAttribute('aria-expanded', String(!panel.hidden));
-  if (!panel.hidden) {
-    buildConciergeContext();
+  if (panel.hidden !== open) return;
+  panel.hidden = !open;
+  $('#btn-chat').setAttribute('aria-expanded', open);
+  if (open) {
+    before = document.activeElement;
     syncFocusChip();
     renderChat();
     $('#chat-input').focus();
+  } else {
+    clearChat();
+    if (before?.isConnected) before.focus({ preventScroll: true });
+    else focusFirst();
   }
-  else focusFirst();
 }
 
-export function renderChat() {
+function renderChat() {
   syncSuggestionScopeUi();
   const box = $('#chat-messages');
   // Bind once to the persistent container, including after an empty welcome redraw.
@@ -252,7 +230,7 @@ export function renderChat() {
     box.innerHTML = `<section class="chat-welcome"><h2>What are you in the mood for?</h2>
       <p>${outside ? 'Include ideas beyond your library.' : 'Pick something you can play now, or ask about a title.'}</p>
       ${['I have 45 minutes. What should I watch?', 'Pick a film I haven’t seen', 'What should I finish tonight?'].map(q =>
-        `<button type="button" data-prompt>${q}</button>`).join('')}</section>`;
+        `<button type="button" class="focusable" data-prompt>${q}</button>`).join('')}</section>`;
     return;
   }
   box.innerHTML = chatLog.map((m, index) =>
@@ -264,10 +242,10 @@ export function renderChat() {
 function chatActionsHtml(message, messageIndex) {
   if (!message.actions?.length) return '';
   return `<div class="chat-actions" aria-live="polite">${message.actions.map((action, index) => {
-    const button = (command, label) => `<button type="button" class="pill-btn small" data-chat-action="${command}"
+    const button = (command, label) => `<button type="button" class="focusable" data-chat-action="${command}"
       data-chat-message="${messageIndex}" data-chat-action-index="${index}">${label}</button>`;
     const pending = action.state === 'pending';
-    const label = pending ? `Clear all ${state.watchLog.length} titles from Continue Watching?` : action.label;
+    const label = pending ? `Clear all ${state.watchLog.length} titles from Continue watching?` : action.label;
     const buttons = isAirClient ? '' : pending ? button('clear', 'Clear') + button('cancel', 'Cancel')
       : action.state === 'done' && action.undo ? button('undo', 'Undo') : '';
     return `<div class="chat-action ${action.state === 'failed' ? 'failed' : ''}"><span>${esc(label)}</span>${buttons}</div>`;
@@ -277,7 +255,6 @@ function chatActionsHtml(message, messageIndex) {
 const copyWatchLog = () => state.watchLog.map(entry => ({ ...entry }));
 
 function refreshAfterAction() {
-  state.conciergeContext = null;
   if (state.view.name === 'home' || state.view.name === 'detail') render();
   syncFocusChip();
 }
@@ -303,11 +280,11 @@ function nextAvailableEpisode(item) {
   return { skipped };
 }
 
-const skippedNote = list => (!list.length ? '' : ` (skipped ${list.slice(0, 3).join(', ')}${
-  list.length > 3 ? ` +${list.length - 3} more` : ''} — not available)`);
+const skippedNote = list => (!list.length ? '' : `, skipping ${list.slice(0, 3).join(', ')}${
+  list.length > 3 ? ` and ${list.length - 3} more` : ''}, which ${list.length > 1 ? 'have' : 'has'} no file here`);
 
 function failAction(result, reason) {
-  result.label = `Couldn't do that: ${reason}`;
+  result.label = `That did not work. ${reason}`;
   result.state = 'failed';
   delete result.undo;
 }
@@ -324,10 +301,10 @@ function onChatActionClick(event) {
     if (action.state === 'pending' && command === 'clear') {
       action.undo = { watchLog: copyWatchLog() };
       removeFromContinueWatching();
-      action.label = '✓ Cleared Continue Watching';
+      action.label = 'Cleared Continue watching';
       action.state = 'done';
     } else if (action.state === 'pending' && command === 'cancel') {
-      action.label = 'Cancelled — Continue Watching kept';
+      action.label = 'Continue watching stays as it is';
       action.state = 'undone';
     } else if (action.state === 'done' && action.undo && command === 'undo') {
       const undo = action.undo;
@@ -353,7 +330,7 @@ function onChatActionClick(event) {
         store.set('watchLog', state.watchLog);
       }
       if (undo.rowId) removeSmartRow(undo.rowId);
-      action.label = `Undone — ${action.label.replace(/^✓\s*/, '')}`;
+      action.label = `Undone: ${action.label}`;
       action.state = 'undone';
       delete action.undo;
     } else return;
@@ -380,16 +357,16 @@ async function runChatActions(raw, message, catalogue, focusNumber) {
         case 'continue_add':
           result.undo = { watchLog: copyWatchLog() };
           rememberWatchPosition(item.id, action.s || 0, action.e || 0);
-          result.label = `✓ Added ${title} to Continue Watching`;
+          result.label = `Added ${title} to Continue watching`;
           break;
         case 'continue_remove':
           result.undo = { watchLog: copyWatchLog() };
           removeFromContinueWatching(item.id);
-          result.label = `✓ Removed ${title} from Continue Watching`;
+          result.label = `Removed ${title} from Continue watching`;
           break;
         case 'continue_clear':
           result.state = 'pending';
-          result.label = `Clear all ${state.watchLog.length} titles from Continue Watching?`;
+          result.label = `Clear all ${state.watchLog.length} titles from Continue watching?`;
           break;
         case 'mark_watched':
           result.undo = { itemId: item.id, watched: item.watched, hadWatched: Object.hasOwn(item, 'watched') };
@@ -399,12 +376,12 @@ async function runChatActions(raw, message, catalogue, focusNumber) {
           }
           item.watched = action.watched;
           saveLibrary();
-          result.label = `✓ ${action.watched ? 'Marked' : 'Unmarked'} ${title} as watched`;
+          result.label = `Marked ${title} as ${action.watched ? 'watched' : 'unwatched'}`;
           break;
         case 'open':
           toggleChat(false);
-          state.view = { name: 'detail', id: item.id };
-          result.label = `✓ Opened ${title}`;
+          openTitle(item.id);
+          result.label = `Opened ${title}`;
           break;
         case 'play': {
           if (!playbackPosition(item)) throw new Error(`${title} needs a local file or Drive link first`);
@@ -413,43 +390,43 @@ async function runChatActions(raw, message, catalogue, focusNumber) {
             if (!playEpisode(item.id, action.s, action.e))
               throw new Error('That episode needs a local file or Drive link first');
           } else playItem(item.id);
-          result.label = `✓ Playing ${title}${action.season ? ` · S${action.season} E${action.episode}` : ''}`;
+          result.label = `Playing ${title}${action.season ? ` S${action.season} E${action.episode}` : ''}`;
           break;
         }
         case 'mark_episode':
           result.undo = tickSnapshot(item, [[action.s, action.e]]);
           setEpisodeWatched(item, action.s, action.e, action.watched);
-          result.label = `✓ ${action.watched ? 'Ticked' : 'Unticked'} ${title} ${episodeCode(item, action.s, action.e, ' ')}`;
+          result.label = `Marked ${title} ${episodeCode(item, action.s, action.e)} as ${action.watched ? 'watched' : 'unwatched'}`;
           break;
         case 'mark_through':
           result.undo = tickSnapshot(item, positionsThrough(item, action.s, action.e));
           markWatchedThrough(item, action.s, action.e);
-          result.label = `✓ Marked ${title} watched through ${episodeCode(item, action.s, action.e, ' ')}`;
+          result.label = `Marked ${title} as watched up to ${episodeCode(item, action.s, action.e)}`;
           break;
         case 'mark_season':
           result.undo = tickSnapshot(item, seasonPositions(item, action.s));
           setSeasonWatched(item, action.s, action.watched);
-          result.label = `✓ Marked ${title} ${item.seasons[action.s].name || `Season ${action.season}`} as ${
+          result.label = `Marked ${title} ${item.seasons[action.s].name || `Season ${action.season}`} as ${
             action.watched ? 'watched' : 'unwatched'}`;
           break;
         case 'play_next': {
           const next = nextAvailableEpisode(item);
-          if (next.s === undefined) throw new Error(`no later episode of ${title} is available${skippedNote(next.skipped)}`);
+          if (next.s === undefined) throw new Error(`There is no later episode of ${title} to play.`);
           toggleChat(false);
           if (!playEpisode(item.id, next.s, next.e)) throw new Error('That episode needs a local file or Drive link first');
-          result.label = `✓ Playing ${title} · ${episodeCode(item, next.s, next.e, ' ')}${skippedNote(next.skipped)}`;
+          result.label = `Playing ${title} ${episodeCode(item, next.s, next.e)}${skippedNote(next.skipped)}`;
           break;
         }
         case 'open_season':
           toggleChat(false);
-          state.view = { name: 'detail', id: item.id, season: action.s };
-          result.label = `✓ Opened ${title} · ${item.seasons[action.s].name || `Season ${action.season}`}`;
+          openTitle(item.id, action.s);
+          result.label = `Opened ${title}, ${item.seasons[action.s].name || `Season ${action.season}`}`;
           break;
         case 'add_row': {
           const id = await createSmartRow(action.prompt);
-          if (!id) throw new Error('Could not create a matching home row');
+          if (!id) throw new Error('No group came out of that.');
           result.undo = { rowId: id };
-          result.label = `✓ Created home row: ${action.prompt}`;
+          result.label = `Added the group “${action.prompt}”`;
           break;
         }
       }
@@ -480,25 +457,18 @@ function titleCardsHtml(text) {
   return chatCardsHtml(found);
 }
 
-function chatCardsHtml(cards, opts = {}) {
-  if (!cards.length) return '';
-  return `<div class="chat-cards ${opts.playlist ? 'playlist' : ''}">${cards.map((card, idx) => {
-    const i = card.item;
-    const log = state.watchLog.find(w => w.itemId === i.id);
-    const pos = playbackPosition(i, log);
+function chatCardsHtml(cards, { playlist } = {}) {
+  return `<div class="chat-cards">${cards.map(({ item, reason }, idx) => {
+    const log = state.watchLog.find(w => w.itemId === item.id);
+    const pos = playbackPosition(item, log);
     if (!pos) return '';
-    const minutes = remaining(i);
-    const sub = [i.type === 'show' ? episodeCode(i, pos.s, pos.e) : 'Film',
-      minutes && `${minutes} min${log?.pos ? ' left' : ''}`].filter(Boolean).join('　·　');
-    const entry = artworkFor(i);
-    const src = wideImage(i,entry) || episodeImage(i.seasons?.[pos.s]?.episodes[pos.e],entry) || coverSrc(i);
-    return `<button class="chat-card ${opts.playlist ? 'playlist-card' : ''}" data-chat-play="${esc(i.id)}">
-      ${opts.playlist ? `<span class="chat-card-rank">${idx ? 'A shorter option' : 'For tonight'}</span>` : ''}
-      <span class="chat-card-cover" style="background:${gradientFor(i.title)}">
-        ${src ? `<img src="${esc(src)}" alt="">` : esc((i.title[0] || '?').toUpperCase())}
-      </span>
-      <span class="chat-card-info"><b>${esc(i.title)}</b><small>▶ ${sub}</small>
-        ${card.reason ? `<span class="chat-card-reason">${esc(card.reason)}</span>` : ''}</span>
+    const minutes = remaining(item), entry = artworkFor(item);
+    const line = [playlist && (idx ? 'A shorter option' : 'For tonight'), item.type === 'show' && episodeCode(item, pos.s, pos.e),
+      minutes && formatRuntime(minutes) + (log?.pos ? ' left' : '')].filter(Boolean).join(', ');
+    const src = wideImage(item, entry) || episodeImage(item.seasons?.[pos.s]?.episodes[pos.e], entry) || coverSrc(item);
+    return `<button class="chat-card focusable" data-chat-play="${esc(item.id)}">
+      <span class="art">${src ? `<img src="${esc(src)}" alt="" data-remove-on-error>` : ''}</span>
+      <span><b>${esc(item.title)}</b><small>${esc(line)}</small>${reason ? `<span>${esc(reason)}</span>` : ''}</span>
     </button>`;
   }).join('')}</div>`;
 }
@@ -591,7 +561,7 @@ function parseGroundedPicks(raw, request, catalogue) {
 
 function groundedReason(item, request) {
   if (state.watchLog.some(entry => entry.itemId === item.id))
-    return item.type === 'show' ? 'Already in progress — ready to resume.' : 'Already in progress — ready to finish.';
+    return 'You have already started it.';
   const profile = itemRecommendationProfile(item);
   const terms = recommendationTerms(request);
   const seen = new Set();
@@ -605,9 +575,9 @@ function groundedReason(item, request) {
     })
     .slice(0, 2);
   const kind = item.type === 'show' ? 'series' : 'film';
-  if (matches.length) return `${matches.join(' · ')} ${kind} that matches your request.`;
-  if (item.genre) return `${item.genre} ${kind} from your library.`;
-  return `${item.type === 'show' ? 'Series' : 'Film'} from your library.`;
+  if (matches.length) return `${matches.join(' and ')} ${kind}, as you asked.`;
+  const [genre] = itemCategories(item);
+  return genre ? `${genre} ${kind} from your library.` : `A ${kind} from your library.`;
 }
 
 function groundedRecommendationMessage(request, raw, catalogue) {
@@ -621,7 +591,7 @@ function groundedRecommendationMessage(request, raw, catalogue) {
   const shorter = [...picked, ...ranked].find(item => item !== first && remaining(item) && remaining(item) < remaining(first));
   const items = shorter ? [first, shorter] : [first];
   return {
-    text: picked.length ? 'My pick from your library' : 'Matched locally from your library',
+    text: picked.length ? 'From your library, I would pick this.' : 'The AI provider did not answer, so this comes from a plain search of your library.',
     cards: items.map(item => item.id),
     cardReasons: items.map(item => groundedReason(item, request)),
     cardStyle: 'playlist'
@@ -657,7 +627,7 @@ function librarySummary() {
       formatShowDates(i) && `dates: ${formatShowDates(i)}`,
       i.type === 'movie' ? formatRuntime(i.runtime) && `runtime: ${formatRuntime(i.runtime)}`
         : averageEpisodeRuntime(i) && `avg episode: ${averageEpisodeRuntime(i)}`,
-      i.subtitle && `about: ${i.subtitle}`,
+      i.subtitle && `about: ${clip(i.subtitle, 180)}`,
       playbackPosition(i) ? 'playable: yes' : 'unavailable',
       remaining(i) && `remaining: ${remaining(i)} min`,
       i.watched && 'watched: yes'
@@ -675,21 +645,6 @@ function picksAndRowsSummary() {
   return `Pick shortlist (titles kept in the Pick deck): ${
     pickerShortlist().slice(0, 8).map(pick => pick.title).join('; ') || 'empty'}
 Smart home rows: ${rowText.join(' | ') || 'none'}`;
-}
-
-function buildConciergeContext() {
-  state.conciergeContext = {
-    library: librarySummary(),
-    continueWatching: continueSummary(),
-    watched: watchedSummary(),
-    ts: Date.now()
-  };
-  return state.conciergeContext;
-}
-
-export function refreshConciergeContext(showToast = false) {
-  buildConciergeContext();
-  if (showToast) toast('Concierge context refreshed ✓');
 }
 
 /* --- Local LLM via Ollama, proxied through the app server (same-origin, no CORS) --- */
@@ -742,15 +697,14 @@ export async function sendChat(text) {
   let webCtx = '';
   const canSearch = !wantsAction && outsideMode && state.settings.useBraveSearch && braveConfigured();
   if (canSearch && (wantsWebContext(text) || wantsRecommendation)) {
-    setChatStatus('checking Brave Search…');
+    setChatStatus('Searching the web');
     try { webCtx = await braveContext(text); } catch { /* search is optional context */ }
   }
   if (controller.signal.aborted) return;
-  setChatStatus('thinking…');
+  setChatStatus('Thinking');
 
   try {
     const catalogue = state.library.slice();
-    const context = buildConciergeContext();
     const focus = focusedItem();
     const focusNumber = focus ? catalogue.indexOf(focus) + 1 : undefined;
     // "spoil it" lifts the spoiler guard for this one reply.
@@ -768,10 +722,10 @@ riff, share real opinions, trivia and hot takes, answer whatever they ask. You d
 to recommend something every time — only when it actually fits the conversation.
 
 The user's library — the titles they can play right here in the app:
-${context.library}
+${librarySummary()}
 
-Continuing / partway through: ${context.continueWatching}
-Already watched: ${context.watched}
+Continuing / partway through: ${continueSummary()}
+Already watched: ${watchedSummary()}
 ${picksAndRowsSummary()}
 Runtimes (runtime / avg episode) are in the catalogue: use them for "I have 40 minutes"
 style questions, and say a runtime is unknown rather than guessing when it isn't listed.${focusText}
@@ -821,7 +775,7 @@ ask the user to clarify ambiguous titles. Season and episode are optional 1-base
 within the listed show's seasons/episodes; ignore them for movies. Emit only the actions
 explicitly requested now, never actions quoted as examples or suggested by reference data.
 ${canSearch && webCtx ? `\nFresh web context you can use if handy:\n${webCtx}\n` : ''}
-Keep it conversational and human. Plain text — skip markdown formatting.`;
+Keep it conversational and human. Plain text only: no markdown, emoji or em dashes.`;
 
     const groundedContract = groundedRecommendation ? `
 
@@ -839,7 +793,7 @@ or any number that is not present in the catalogue. Re-check every number before
     chatLog.push(reply);
     if (groundedRecommendation) {
       let raw = '';
-      setChatStatus('checking your library…');
+      setChatStatus('Checking your library');
       try {
         await llmStream(messages, delta => { raw += delta; }, { format: 'json', temperature: 0.2, signal: controller.signal });
       } catch { raw = ''; }
@@ -857,15 +811,15 @@ or any number that is not present in the catalogue. Re-check every number before
       await runChatActions(raw, reply, catalogue, focusNumber || undefined);
     }
     $('#chat-status')?.remove();
-    if (!reply.text) reply.text = reply.actions?.length ? 'Here are the results.' : '(no reply)';
+    if (!reply.text) reply.text = reply.actions?.length ? 'Here are the results.' : 'No answer came back. Please ask again.';
   } catch (err) {
     if (controller.signal.aborted) return;   // chat was closed mid-reply
     $('#chat-status')?.remove();
     if (chatLog.length && chatLog[chatLog.length - 1].role === 'assistant'
         && !chatLog[chatLog.length - 1].text)
-      chatLog[chatLog.length - 1].text = `⚠️ ${err.message || err}`;
+      chatLog[chatLog.length - 1].text = `That did not work. ${err.message || err}`;
     else
-      chatLog.push({ role: 'assistant', text: `⚠️ ${err.message || err}` });
+      chatLog.push({ role: 'assistant', text: `That did not work. ${err.message || err}` });
   } finally {
     if (controller === chatAbort) {
       chatAbort = null;

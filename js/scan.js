@@ -4,12 +4,12 @@ import { state, saveLibrary, uid } from './state.js';
 import { $, $$, esc, toast } from './dom.js';
 import { lookupShow, tvmazeEpisodes, lookupMovie, withTimeout } from './metadata.js';
 import { isPlayable } from './taxonomy.js';
-import { gradientFor, coverSrc } from './covers.js';
-import { openAddModal } from './modals.js';
+import { coverSrc } from './covers.js';
+import { closeModal, openAddModal } from './modals.js';
 import { render } from './views.js';
 import { findEpisode, findLibraryTitleMatch, releaseYear, mediaTitleKey } from './titlematch.js';
 import { llmComplete } from './ai.js';
-import { formatShowDates } from './format.js';
+import { formatShowDates, plural } from './format.js';
 
 let scanState = null;
 
@@ -35,23 +35,36 @@ async function enrichShow(cand) {
   return { info, seasons };
 }
 
-/* ---- orchestration ---- */
+/* ---- one dialog from start to finish; closing it stops the scan ---- */
 export async function openScanFlow() {
-  const roots = Array.isArray(state.settings.mediaRoots) ? state.settings.mediaRoots : [];
-  scanModal(`<div class="scan-status"><div class="spinner"></div>Scanning media folders…</div>`);
+  $('#modal-root').innerHTML = `<div class="modal-overlay" data-overlay>
+    <form class="modal" id="scan-form">
+      <div class="modal-head"><h2>Scan folders</h2></div>
+      <div class="modal-body"></div>
+      <div class="modal-foot"><button type="button" class="btn" data-action="close-modal">Stop</button></div>
+    </form></div>`;
+  const form = $('#scan-form'), body = $('.modal-body', form), close = $('.btn', form);
+  form.onsubmit = e => { e.preventDefault(); applyReview(form); };
+  form.onclick = e => {
+    const edit = e.target.closest('[data-review-edit]');
+    if (edit) editCandidate(edit);
+  };
+  const say = (text, note = '') => {
+    body.innerHTML = `<p role="status">${text}</p><p class="quiet">${note}</p>`;
+    close.textContent = 'Close';
+  };
+  body.innerHTML = '<p role="status">Looking through your folders</p><progress></progress>';
 
   let data;
   try {
     const res = await fetch('/api/scan', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roots })
+      body: JSON.stringify({ roots: state.settings.mediaRoots })
     });
     data = await res.json();
-    if (!data.ok) throw new Error(data.error || 'scan failed');
-  } catch (e) {
-    scanModal(`<div class="scan-status">⚠️ Couldn't scan: ${esc(String(e.message || e))}<br>
-      <span class="hint">Local scanning needs the desktop app (Electron/server.py).</span></div>`,
-      true);
+    if (!data.ok) throw new Error(data.error);
+  } catch {
+    if (form.isConnected) say('The folders could not be read.', 'Is Google Drive running, and is the disk connected?');
     return;
   }
 
@@ -59,102 +72,71 @@ export async function openScanFlow() {
   const newShows = data.shows
     .map(s => ({ ...s, episodes: s.episodes.filter(e => e.isNew) }))
     .filter(s => s.episodes.length);
-
-  if (!newMovies.length && !newShows.length) {
-    scanModal(`<div class="scan-status">✓ No new video files found.<br>
-      <span class="hint">Scanned ${data.counts.files} file(s) across ${data.roots.length} folder(s).
-      Drop movies/shows in the app's <b>Media/</b> folder or add a folder below.</span></div>`, true);
-    return;
-  }
-
   const total = newMovies.length + newShows.length;
-  let done = 0;
-  const tick = label => scanModal(
-    `<div class="scan-status"><div class="spinner"></div>Identifying ${done + 1}/${total}…<br>
-     <span class="hint">${esc(label)}</span></div>`);
+  if (!form.isConnected) return;
+  if (!total) return say('Everything is in your library already.',
+    `Kinoir looked at ${plural(data.counts.files, 'video')} in ${plural(data.roots.length, 'folder')}.`);
 
-  const movies = [];
+  body.innerHTML = `<p role="status">Looking up ${plural(total, 'new title')}</p><progress max="${total}" value="0"></progress><p class="quiet"></p>`;
+  const tick = title => {
+    $('.quiet', body).textContent = title;
+    $('progress', body).value = movies.length + shows.length;
+  };
+  const movies = [], shows = [];
   for (const cand of newMovies) {
     tick(cand.title);
     const existing = findLibraryTitleMatch(state.library, 'movie', cand.title, cand.year);
     movies.push({ cand, existing, info: existing ? null : await identify(cand.title,cand.year,'movie') });
-    done++;
+    if (!form.isConnected) return;
   }
-  const shows = [];
   for (const group of newShows) {
     tick(group.show);
     const existing = !group.inferred && ((group.existingId && state.library.find(i => i.type === 'show' && i.id === group.existingId)) ||
       findLibraryTitleMatch(state.library, 'show', group.show, group.year));
     shows.push({ group, existing, enriched: existing ? null : await enrichShow(group) });
-    done++;
+    if (!form.isConnected) return;
   }
 
-  const sourceless = state.library.filter(i => !isPlayable(i));
-  scanState = { movies, shows, sourceless };
-  renderReview();
+  scanState = { movies, shows, sourceless: state.library.filter(i => !isPlayable(i)) };
+  body.innerHTML = reviewHtml();
+  close.textContent = 'Cancel';
+  close.insertAdjacentHTML('afterend', '<button type="submit" class="btn primary">Add to library</button>');
 }
 
-/* ---- review modal ---- */
-function thumb(title, image, letter) {
-  return image
-    ? `<span class="scan-thumb" style="background-image:url('${esc(image)}')"></span>`
-    : `<span class="scan-thumb" style="background:${gradientFor(title)}">${esc(letter)}</span>`;
-}
+/* ---- what was found ---- */
+const thumb = image => `<span class="cover">${image ? `<img src="${esc(image)}" alt="" data-remove-on-error>` : ''}</span>`;
 
-function renderReview() {
+function reviewHtml() {
   const { movies, shows, sourceless } = scanState;
-  const matched = [];
-  const review = [];
+  const rows = [
+    ...movies.map(({ cand, existing, info }, i) => ({ kind: 'movie', i, title: existing?.title || info?.title || cand.title,
+      image: (existing && coverSrc(existing)) || info?.image, sure: existing || info,
+      about: existing ? 'In your library already, now with this file' : [`Film${cand.year || info?.year ? `, ${cand.year || info.year}` : ''}`, info ? '' : cand.rawName] })),
+    ...shows.map(({ group, existing, enriched }, i) => {
+      const { episodes, inferred } = group;
+      return { kind: 'show', i, title: existing?.title || enriched?.info?.title || group.show,
+        image: (existing && coverSrc(existing)) || enriched?.info?.image, sure: !inferred && (existing || enriched),
+        about: [inferred ? `${plural(episodes.length, 'numbered file')}, taken as season 1`
+          : `${plural(episodes.length, 'episode')}${existing ? ' for a show you have' : ''}`,
+        existing || enriched || inferred ? '' : episodes[0].rawName,
+        ...episodes.filter(file => file.episodeEnd).map(file => `Episodes ${file.episode} to ${file.episodeEnd} are one file, kept at ${file.episode}`)] };
+    })
+  ].map(row => ({ ...row, about: [row.about].flat().filter(Boolean).join('. ') }));
 
-  movies.forEach((m, i) => {
-    const row = { kind: 'movie', i, title: m.existing?.title || m.info?.title || m.cand.title,
-      image: (m.existing && coverSrc(m.existing)) || m.info?.image || '',
-      sub: [m.existing ? 'Existing film' : 'Film', m.cand.year || m.info?.year, m.cand.rawName].filter(Boolean).join(' · '),
-      matched: !!(m.existing || m.info) };
-    (row.matched ? matched : review).push(row);
-  });
-  shows.forEach((s, i) => {
-    const n = s.group.episodes.length;
-    const row = { kind: 'show', i, title: s.existing?.title || s.enriched?.info?.title || s.group.show,
-      image: (s.existing && coverSrc(s.existing)) || s.enriched?.info?.image || '',
-      sub: `${s.existing ? 'Existing series' : (s.enriched ? 'Series' : 'Series · ' + s.group.episodes[0].rawName)} · ${n} episode${n === 1 ? '' : 's'}`,
-      matched: !s.group.inferred && !!(s.existing || s.enriched) };
-    if (s.group.inferred) row.sub = `Confirm Season 1 · ${n} numbered files`;
-    for (const file of s.group.episodes) {
-      if (file.episodeEnd) row.sub += ` · E${file.episode}–E${file.episodeEnd} in one file, linked at E${file.episode}`;
-    }
-    (row.matched ? matched : review).push(row);
-  });
+  const tickBox = ({ kind, i, title }) => `<input type="checkbox" checked data-kind="${kind}" data-i="${i}" aria-label="Add ${esc(title)}">`;
+  const known = row => `<label class="line pick">${tickBox(row)}${thumb(row.image)}<b>${esc(row.title)}</b><small>${esc(row.about)}</small></label>`;
+  const unsure = row => `<div class="line pick">${tickBox(row)}${thumb(row.image)}
+    <input class="scan-title-edit" data-kind="${row.kind}" data-i="${row.i}" value="${esc(row.title)}" aria-label="Title">
+    <small>${esc(row.about)}</small><button type="button" class="btn" data-review-edit>Details</button></div>`;
+  const sure = rows.filter(row => row.sure), check = rows.filter(row => !row.sure);
 
-  const rowHtml = r => `<label class="scan-row">
-    <input type="checkbox" checked data-kind="${r.kind}" data-i="${r.i}">
-    ${thumb(r.title, r.image, (r.title[0] || '?').toUpperCase())}
-    <span class="scan-info">
-      ${r.matched
-        ? `<b>${esc(r.title)}</b>`
-        : `<input class="scan-title-edit" data-kind="${r.kind}" data-i="${r.i}" value="${esc(r.title)}" placeholder="Type the correct title">`}
-      <small>${esc(r.sub)}</small>
-    </span>
-    ${r.matched ? '' : '<button type="button" class="pill-btn small" data-review-edit>Edit details</button>'}
-  </label>`;
-
-  const cleanupHtml = sourceless.map((it, i) => `<label class="scan-row cleanup">
-    <input type="checkbox" data-cleanup="${i}">
-    ${thumb(it.title, '', (it.title[0] || '?').toUpperCase())}
-    <span class="scan-info"><b>${esc(it.title)}</b><small>${it.type === 'show' ? 'Series' : 'Film'} · no Drive link or local file</small></span>
-  </label>`).join('');
-
-  scanModal(`
-    ${matched.length ? `<div class="scan-section">
-      <div class="scan-h">✓ Ready to add (${matched.length})</div>
-      ${matched.map(rowHtml).join('')}</div>` : ''}
-    ${review.length ? `<div class="scan-section">
-      <div class="scan-h">Couldn't identify — confirm or fix the title (${review.length})</div>
-      ${review.map(rowHtml).join('')}</div>` : ''}
-    ${sourceless.length ? `<div class="scan-section">
-      <div class="scan-h">Titles with no link or file (${sourceless.length}) — tick any to delete</div>
-      ${cleanupHtml}</div>` : ''}
-  `, false, true);
+  return `${check.length ? `<h3>Check these titles</h3><p class="quiet">Kinoir is not certain about them. Correct the name where it is wrong.</p>
+      <div class="lines">${check.map(unsure).join('')}</div>` : ''}
+    ${sure.length ? `<h3>Ready to add</h3><div class="lines">${sure.map(known).join('')}</div>` : ''}
+    ${sourceless.length ? `<details><summary>${plural(sourceless.length, 'title')} without a file</summary>
+      <p class="quiet">Tick the ones to take out of your library.</p>
+      <div class="lines">${sourceless.map((item, i) => `<label class="line pick"><input type="checkbox" data-cleanup="${i}">
+        ${thumb(coverSrc(item))}<b>${esc(item.title)}</b><small>${item.type === 'show' ? 'Show' : 'Film'}</small></label>`).join('')}</div></details>` : ''}`;
 }
 
 /* ---- apply ---- */
@@ -179,14 +161,14 @@ function applyMovie(m, title) {
   if (existing) {
     existing.localPath = m.cand.path;
     if (info?.image && !existing.cover) existing.cover = info.image;
-    if (info?.summary && !existing.subtitle) existing.subtitle = info.summary.slice(0, 180);
-    if (info?.genres?.length && !existing.genre) existing.genre = info.genres.slice(0, 2).join(' · ');
+    if (info?.summary && !existing.subtitle) existing.subtitle = info.summary;
+    if (info?.genres?.length && !existing.genre) existing.genre = info.genres.slice(0, 2).join(', ');
     return;
   }
   state.library.unshift({
     id: uid(), type: 'movie', title: finalTitle, dates: info?.year || m.cand.year || '', imdbId: info?.imdbId || '',
-    genre: (info?.genres || []).slice(0, 2).join(' · '),
-    subtitle: info?.summary ? info.summary.slice(0, 180) : '', cover: info?.image || '',
+    genre: (info?.genres || []).slice(0, 2).join(', '),
+    subtitle: info?.summary || '', cover: info?.image || '',
     wikiTitle: info?.wikiTitle || '', localPath: m.cand.path, added: Date.now()
   });
 }
@@ -202,8 +184,8 @@ function applyShow(s, title) {
   if (!show) {
     show = {
       id: uid(), type: 'show', title: finalTitle,
-      genre: (info?.genres || []).slice(0, 2).join(' · '),
-      subtitle: info?.summary ? info.summary.slice(0, 180) : '', cover: info?.image || '',
+      genre: (info?.genres || []).slice(0, 2).join(', '),
+      subtitle: info?.summary || '', cover: info?.image || '',
       tvmazeId: info ? String(info.id) : '', dates: formatShowDates(info) || s.group.year || '', added: Date.now(),
       seasons: s.enriched ? s.enriched.seasons : []
     };
@@ -216,7 +198,7 @@ function applyShow(s, title) {
 
 // Keep the detached form so checkboxes, cleanup selections and pending names survive a round trip.
 function editCandidate(button) {
-  const row = button.closest('.scan-row');
+  const row = button.closest('.line');
   const input = $('.scan-title-edit', row);
   const { kind, i } = input.dataset;
   const entry = kind === 'show' ? scanState.shows[i] : scanState.movies[i];
@@ -232,7 +214,7 @@ function editCandidate(button) {
     save(data) {
       entry.draft = data;
       input.value = data.title;
-      $('.scan-thumb', row).outerHTML = thumb(data.title, data.cover, data.title[0]);
+      $('.cover', row).outerHTML = thumb(data.cover);
     },
     restore() {
       $('#modal-root').replaceChildren(overlay);
@@ -241,12 +223,12 @@ function editCandidate(button) {
   });
 }
 
-function applyReview() {
+function applyReview(form) {
   const edits = {};
-  $$('.scan-title-edit').forEach(inp => { edits[`${inp.dataset.kind}:${inp.dataset.i}`] = inp.value.trim(); });
+  $$('.scan-title-edit', form).forEach(inp => { edits[`${inp.dataset.kind}:${inp.dataset.i}`] = inp.value.trim(); });
 
   let added = 0;
-  $$('#scan-form input[type="checkbox"][data-kind]').forEach(cb => {
+  $$('[type="checkbox"][data-kind]', form).forEach(cb => {
     if (!cb.checked) return;
     const i = +cb.dataset.i;
     const title = edits[`${cb.dataset.kind}:${i}`];
@@ -261,7 +243,7 @@ function applyReview() {
   // deletions — only titles that are STILL sourceless after the additions above
   let deleted = 0;
   const toDelete = new Set();
-  $$('#scan-form input[type="checkbox"][data-cleanup]').forEach(cb => {
+  $$('[data-cleanup]', form).forEach(cb => {
     if (cb.checked) toDelete.add(scanState.sourceless[+cb.dataset.cleanup].id);
   });
   if (toDelete.size) {
@@ -272,31 +254,7 @@ function applyReview() {
   }
 
   saveLibrary();
-  closeScanModal();
+  closeModal();
   render();
-  toast(`Scan complete — added ${added}${deleted ? `, removed ${deleted}` : ''} ✓`);
+  toast(`${plural(added, 'title')} added${deleted ? `, ${deleted} taken out` : ''}`);
 }
-
-/* ---- modal shell ---- */
-function scanModal(inner, dismissable = false, review = false) {
-  $('#modal-root').innerHTML = `
-  <div class="modal-overlay" data-overlay>
-    <form class="modal glass scan-modal" id="scan-form">
-      <div class="modal-head"><h2>${review ? 'Scan results' : 'Scan media'}</h2></div>
-      <div class="modal-body">${inner}</div>
-      <div class="modal-foot">
-        <button type="button" class="pill-btn" data-action="close-modal">${review || dismissable ? 'Cancel' : 'Close'}</button>
-        ${review ? '<button type="submit" class="pill-btn accent">Apply</button>' : ''}
-      </div>
-    </form>
-  </div>`;
-  const form = $('#scan-form');
-  form.addEventListener('submit', e => { e.preventDefault(); if (review) applyReview(); });
-  form.addEventListener('click', e => {
-    const edit = e.target.closest('[data-review-edit]');
-    if (edit) { e.preventDefault(); editCandidate(edit); return; }
-    if (e.target.closest('[data-action="close-modal"]')) closeScanModal();
-  });
-}
-
-function closeScanModal() { $('#modal-root').innerHTML = ''; scanState = null; }

@@ -1,0 +1,191 @@
+/* ================= Over the film: the player's own screens ================= */
+
+/* Opening, held up, failed. The white line sits where the player's strip will appear. */
+.wait { position: absolute; inset: 0; display: grid; align-content: end; padding: 0 var(--page-gutter) 3.5rem; background: var(--bg); color: var(--text); font-family: var(--sans); }
+:is(.wait, .player-notice-centered) > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .62; }
+:is(.wait, .player-notice-centered)::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(4, 8, 14, .5), transparent 14%, rgba(4, 8, 14, .1) 42%, rgba(4, 8, 14, .82) 72%, var(--bg)); }
+.wait-back, .wait-foot { position: relative; z-index: 1; }
+.wait-back { position: absolute; top: 1rem; left: 5.75rem; padding: .75rem; font-size: 1.25rem; line-height: 1; color: inherit; background: none; border: 0; cursor: pointer; }
+.wait h1 { margin: 0; max-width: 18em; font: 400 4rem/1.1 var(--serif); letter-spacing: -.012em; text-wrap: balance; }
+.wait-foot > p { margin: .5rem 0 0; min-height: 1.5em; font-size: 1rem; line-height: 1.5; color: var(--text-dim); }
+.wait-bar { position: relative; height: 3px; margin: 1.75rem 0 .875rem; background: rgba(238, 244, 249, .2); }
+.wait-bar::before, .wait-bar::after { content: ""; position: absolute; inset: 0; background: var(--text); transform: scaleX(var(--got, 0)); transform-origin: left; transition: transform .4s ease-out; }
+.wait-bar::before { opacity: .45; transform: scaleX(var(--next, 0)); transition: transform 8s cubic-bezier(.1, .6, .3, 1), opacity .3s; }
+.wait-line { display: flex; justify-content: space-between; gap: 2rem; min-height: 3.25rem; font-size: .9375rem; line-height: 1.6; }
+.wait-line h2 { margin: 0; font: 600 1em/1.6 var(--sans); }
+.wait-line p { margin: 0; color: var(--text-dim); }
+.wait-line b { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wait-actions { display: flex; align-items: center; gap: 2rem; min-height: 2.75rem; margin-top: .75rem; }
+/* A file that is already here opens before any of this shows. */
+.wait-bar, .wait-line { animation: wait-in .4s .8s both; }
+@keyframes wait-in { from { opacity: 0; } }
+.wait:not([data-problem=""]) :is(.wait-bar, .wait-line) { animation: none; }
+/* Nothing is on its way while Drive is silent. */
+.wait[data-problem="opening"] .wait-bar::before { opacity: 0; }
+.wait:is([data-problem="buffering"], [data-problem="failed"]) :is(.wait-bar, .wait-line b) { visibility: hidden; }
+
+.wait.floating { position: fixed; inset: auto 1.5rem 1.5rem auto; z-index: 85; width: min(26rem, calc(100vw - 3rem)); padding: 1.5rem 1.75rem; background: var(--panel); }
+.wait.floating::after, .wait.floating :is(.wait-bar, .wait-line b) { display: none; }
+.wait.floating h1 { font-size: 1.5rem; }
+.wait.floating .wait-line { margin-top: 1rem; }
+.wait.floating .wait-actions { gap: 1.25rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  .wait-bar::before { display: none; }
+  .wait-bar::after { transition: none; }
+  .wait-bar, .wait-line { animation-duration: 0s; }
+}
+body.reduce-effects .wait-bar::before { display: none; }
+@media (max-width: 680px) {
+  .wait h1 { font-size: 2.5rem; }
+  .wait-actions { flex-wrap: wrap; gap: 1rem 1.5rem; }
+}
+
+/* ================= The page while a video plays ================= */
+/* Black like the bars around a film. The native player covers it on the Mac. */
+.player { position: fixed; inset: 0; z-index: 80; background: #000; }
+.player::before { content: ""; position: absolute; inset: 0 0 auto; height: 4.625rem; -webkit-app-region: drag; }
+.player :is(button, label, input, a, video, iframe) { -webkit-app-region: no-drag; }
+.player > .empty { position: absolute; inset: 0; align-content: end; padding: 0 var(--page-gutter) 3.5rem; background: var(--bg); }
+.player > iframe { position: absolute; inset: 4.625rem 0 0; width: 100%; height: calc(100% - 4.625rem); border: 0; }
+.local-video { width: 100%; height: 100%; object-fit: contain; }
+.player-top { position: absolute; inset: 0 0 auto; z-index: 1; display: flex; align-items: center; gap: .75rem 1.25rem; padding: 1.125rem var(--page-gutter) 2.5rem 5.75rem; background: linear-gradient(180deg, rgb(4 8 14 / .82), transparent); transition: opacity .2s; }
+.air-client .player-top { padding-left: calc(var(--page-gutter) - .75rem); }
+.player-top > button:first-child { padding: .75rem; font-size: 1.25rem; line-height: 0; }
+.player-top h1 { overflow: hidden; font-size: 1.75rem; line-height: 1.25; white-space: nowrap; text-overflow: ellipsis; }
+.player-top p { overflow: hidden; color: #d6e2ec; white-space: nowrap; text-overflow: ellipsis; }
+.player-top [data-next-episode] { flex: none; margin-left: auto; font-weight: 600; }
+.player-top [data-next-episode]:hover { text-decoration: underline; text-underline-offset: .3em; }
+.air-controls { position: absolute; inset: auto var(--page-gutter) 4.5rem; z-index: 1; display: flex; align-items: center; gap: .5rem 1.25rem; padding: .5rem 1.25rem; font-size: var(--small); font-variant-numeric: tabular-nums; background: rgb(4 8 14 / .78); transition: opacity .2s; }
+.air-controls > select { width: auto; border: 0; }
+.air-controls > span:empty { display: none; }
+#air-position { flex: 1; appearance: none; min-width: 4rem; height: 2.25rem; background: linear-gradient(var(--line) 0 0) center / 100% 3px no-repeat; cursor: pointer; }
+#air-position::-webkit-slider-thumb { appearance: none; width: 1.5rem; height: 1.5rem; background: linear-gradient(var(--text) 0 0) center / 3px 100% no-repeat; }
+.air-feedback { position: absolute; top: 50%; left: 50%; z-index: 1; display: flex; align-items: center; gap: 1.5rem; width: max-content; max-width: calc(100vw - 2.5rem); padding: .75rem 1.5rem; background: rgb(4 8 14 / .86); transform: translate(-50%, -50%); }
+.air-feedback:has(#player-status:empty) { visibility: hidden; }
+.player.idle :is(.air-controls, .player-top) { opacity: 0; pointer-events: none; }
+
+/* What comes after this episode. */
+.notice { position: absolute; right: var(--page-gutter); bottom: 6rem; z-index: 2; width: min(26rem, calc(100vw - 2.5rem)); padding: 1.5rem 1.75rem; background: var(--bg); animation: arrive .2s ease-out; }
+.notice h2 { font-size: 1.75rem; line-height: 1.15; }
+.notice > p { margin-top: .25rem; color: var(--text-dim); }
+.notice > small { color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.notice .hero-actions { gap: .5rem 1.75rem; margin-top: 1rem; }
+.notice.player-notice-floating { position: fixed; right: 1.5rem; bottom: 1.5rem; z-index: 85; background: var(--panel); }
+.notice.player-notice-centered { inset: 0; display: grid; align-content: end; width: auto; padding: 0 var(--page-gutter) 3.5rem; }
+/* Every line sits where the opening screen, which follows, puts it. */
+.player-notice-centered > :not(img) { position: relative; z-index: 1; }
+.player-notice-centered h2 { max-width: 18em; font-size: 4rem; line-height: 1.1; letter-spacing: -.012em; }
+.player-notice-centered > p { margin-top: .5rem; line-height: 1.5; }
+.player-notice-centered .un-bar { margin: 1.75rem 0 .875rem; }
+.player-notice-centered > small { min-height: 3.25rem; font-size: .9375rem; line-height: 1.6; }
+.player-notice-centered .hero-actions { min-height: 2.75rem; margin-top: .75rem; gap: 2rem; }
+
+/* Beside the video, which makes room for exactly this width. */
+.sub-panel { position: absolute; inset: 0 0 0 auto; z-index: 2; width: 380px; padding: 1.25rem 1.75rem 2rem; overflow-y: auto; background: var(--panel); scrollbar-width: thin; }
+.sub-panel > header { display: flex; align-items: center; justify-content: space-between; }
+.sub-panel h2 { font-size: 1.875rem; line-height: 1.2; }
+.sub-panel > header button { padding: .75rem; margin-right: -.75rem; font-size: 1.125rem; line-height: 0; }
+.sub-panel form { display: grid; justify-items: start; gap: 1rem; margin: 1rem 0 1.5rem; }
+.sub-panel form > label:not(.switch) { width: 100%; font-size: var(--small); font-weight: 600; }
+.sub-panel :is(input:not(.toggle), select) { font-size: .9375rem; font-weight: 500; }
+.sp-status { font-size: var(--small); color: var(--text-dim); }
+.sp-results { margin-top: .5rem; }
+.sp-results > button { display: block; width: calc(100% + 1.5rem); margin-left: -.75rem; padding: .5rem .75rem; }
+.sp-results > button:hover { background: var(--wash); }
+.sp-results b { display: block; font-size: var(--small); line-height: 1.4; overflow-wrap: anywhere; }
+.sp-results small { color: var(--text-dim); }
+
+/* ---------- Preview ---------- */
+.preview-overlay { background: rgb(2 4 8 / .94); }
+.preview-screen { width: min(76rem, 100%, (100dvh - 9rem) * 16 / 9); }
+.preview-screen > header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-bottom: .75rem; }
+.preview-screen h2 { font-size: 2.25rem; line-height: 1.2; }
+.preview-screen > header button { padding: .75rem; margin-right: -.75rem; font-size: 1.25rem; line-height: 0; }
+.preview-frame { display: grid; place-items: center; aspect-ratio: 16 / 9; background: #0d1621; }
+.preview-frame > video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+.preview-frame > p { padding: 2rem; color: #d6e2ec; }
+
+/* ================= The film stops: an ad break, or a question ================= */
+#intermission { position: fixed; inset: 0; z-index: 95; overflow: hidden; background: var(--bg); }
+#intermission img:not([src]) { visibility: hidden; }
+
+/* ---------- Ads ---------- */
+.ads { --bg: #070707; --gutter: 4rem; }
+.ads .screen { position: absolute; inset: 0 0 10.5rem; }
+.ads .screen > video { width: 100%; height: 100%; object-fit: contain; }
+.ads .screen::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(180deg, rgb(0 0 0 / .2) 0 1px, transparent 1px 3px), radial-gradient(ellipse at center, transparent 62%, rgb(0 0 0 / .45)); pointer-events: none; }
+.break-card { position: absolute; inset: 0 0 10.5rem; }
+.break-card > img { width: 100%; height: 100%; object-fit: cover; filter: grayscale(1) contrast(1.18) brightness(1.12); }
+.break-card::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, rgb(7 7 7 / .62), transparent 58%); }
+.break-card > h1 { position: absolute; top: 12.25rem; left: 3.625rem; z-index: 1; font: italic 400 min(10.75rem, 12vw)/1.02 var(--serif); letter-spacing: -.02em; color: var(--gold); }
+/* Kept readable over any picture. */
+.ads::before { content: ""; position: absolute; inset: 0; z-index: 1; background: linear-gradient(180deg, rgb(7 7 7 / .6), transparent 7.5rem), linear-gradient(0deg, transparent 10.5rem, rgb(7 7 7 / .72) 10.5rem, transparent 19rem); pointer-events: none; transition: opacity .3s; }
+.ads > :is(header, .break-actions, .clips) { z-index: 2; }
+.ads > header { position: absolute; inset: 2.25rem var(--gutter) auto; display: flex; justify-content: space-between; gap: 2rem; font-size: 1rem; transition: opacity .3s; }
+.ads > header > span { color: #c4c4c0; }
+.break-actions { position: absolute; right: var(--gutter); bottom: 12.75rem; display: flex; align-items: center; gap: 2.5rem; transition: opacity .3s; }
+.break-actions > button:not(.start-title) > :is(b, small) { display: block; line-height: 1.4; }
+.break-card:not([hidden]) ~ .break-actions > :is([data-mute], [data-skip]) { visibility: hidden; }
+.break-actions small { font-weight: 500; color: #c4c4c0; font-variant-numeric: tabular-nums; }
+.break-actions > button:disabled { opacity: .7; }      /* it counts down, so it has to be read */
+.break-actions > button:hover:not(:disabled) > b { text-decoration: underline; text-underline-offset: .3em; }
+.ads.idle:not(:has(:focus-visible)) { cursor: none; }
+.ads.idle:not(:has(:focus-visible))::before, .ads.idle:not(:has(:focus-visible)) > :is(header, .break-actions) { opacity: 0; }
+.ads > .clips { --art: 5.75rem; position: absolute; inset: auto 0 0; height: 11.25rem; padding-top: .75rem; }
+.ads .clips .cell { flex: var(--n) 0 calc(var(--n) * .334rem); min-width: 8rem; max-width: none; }
+.ads .clips .cell:first-child { min-width: 12rem; }
+.ads .clips:has(.film) .cell { flex: var(--n) 1 0; }
+.ads .clips .cell.film { flex: 0 0 22%; }
+.ads .clips .cell > :is(b, small) { padding-left: 1rem; font-size: .9375rem; }
+.ads .clips .cell:first-child > :is(b, small) { padding-left: var(--gutter); }
+.ads .clips .cell .art::after { content: ""; background: rgb(7 7 7 / .5); }
+.ads .clips .cell:is(.past, .film) .art::after { background: none; }
+.ads .clips .current .art::after { background: linear-gradient(90deg, transparent var(--at, 0%), rgb(7 7 7 / .55) var(--at, 0%)); }
+.ads .clips .current::before { content: ""; position: absolute; top: -.75rem; left: var(--at, 0%); z-index: 1; width: 3px; height: calc(var(--art) + 1.5rem); background: var(--text); }
+
+/* ---------- Ask the film ---------- */
+/* The warm ink of the player it belongs to. */
+.ask { --bg: #050608; --text: #f6f0e2; --text-dim: #bdb6a6; --line: rgb(246 240 226 / .6); color: var(--text); }
+.ask > [data-return] { position: absolute; top: 2.5rem; left: 3.25rem; z-index: 1; display: flex; align-items: center; gap: 1.25rem; padding: .25rem .75rem; font: 400 2.125rem/1.25 var(--serif); }
+.ask > [data-return] > .ic { font-size: 1.0625rem; }
+.ask figure { position: absolute; inset: 6.75rem 27.5rem 13.75rem 0; display: grid; align-content: center; }
+.ask figure > * { grid-area: 1 / 1; }
+.ask figure > img { width: 100%; max-height: calc(100dvh - 20.5rem); object-fit: cover; }
+.ask figcaption { align-self: end; padding: 0 2rem 1.5rem; font-size: 1.4375rem; font-weight: 600; line-height: 1.35; text-align: center; text-wrap: balance; text-shadow: 0 1px 3px #000, 0 0 12px #000; }
+.ask.no-frame figcaption { display: none; }
+.ask aside { position: absolute; inset: 6.75rem 4rem 11rem auto; display: flex; flex-direction: column; justify-content: flex-end; gap: 1.75rem; width: 20.25rem; }
+.answers { min-height: 0; padding-top: 1.25rem; overflow-y: auto; scrollbar-width: none; mask-image: linear-gradient(transparent, #000 1.25rem); }
+.answers article + article { margin-top: 2.125rem; }
+.answers h2 { font-size: 2.125rem; line-height: 1.17; letter-spacing: -.008em; }
+.answers p { margin-top: .75rem; font-size: 1.03125rem; line-height: 1.5; color: #e6dfcf; }
+.answers p.quiet { color: var(--text-dim); }
+.answers p.error { color: var(--bad); }
+.watch-again { display: grid; grid-template-columns: 1fr auto; gap: .5625rem 1rem; width: 100%; margin-top: 1.125rem; }
+.watch-again > .art { grid-column: 1 / -1; height: 8.5rem; }
+.watch-again > q { grid-column: 1 / -1; color: #e6dfcf; }
+.watch-again > .art:has(img:not([src])), .watch-again > .art:has(img[src]) + q { display: none; }
+.watch-again > b { font-variant-numeric: tabular-nums; }
+.watch-again > span:last-child { display: flex; align-items: center; gap: .5rem; font-weight: 600; }
+.watch-again:hover > span:last-child { text-decoration: underline; text-underline-offset: .3em; }
+.ask form { display: flex; align-items: center; border-bottom: 1.5px solid var(--line); }
+.ask form:focus-within { border-color: var(--text); }
+.ask form > input { flex: 1; min-width: 0; border: 0; font-size: 1rem; }
+.film-strip { position: absolute; inset: auto 0 0; height: 8rem; }
+.film-strip::before { content: ""; position: absolute; top: -.75rem; left: var(--at); z-index: 1; width: 3px; height: 5.75rem; margin-left: -1.5px; background: var(--text); }
+.film-strip > div { position: relative; display: flex; height: 4.25rem; background: #171a20; }
+.film-strip > div > i { flex: 1; }
+.film-strip > div::after { content: ""; position: absolute; inset: 0 0 0 var(--at); background: rgb(5 6 8 / .74); }
+.film-strip > p { display: flex; gap: 1.5rem; margin-top: 1rem; font-size: var(--small); white-space: nowrap; }
+.film-strip b { flex: 0 1 calc(var(--at) - .75rem); min-width: max-content; padding-left: 1rem; text-align: right; }
+.film-strip span { flex: 1 0 auto; color: var(--text-dim); }
+
+@media (max-width: 680px) {
+  .player-top { flex-wrap: wrap; gap: 0 .5rem; padding-top: calc(.5rem + env(safe-area-inset-top)); }
+  .player-top h1 { flex: 1; font-size: 1.375rem; }
+  .player-top p { order: 1; flex-basis: 100%; padding-left: 3rem; font-size: var(--small); }
+  .air-controls { inset: auto .75rem calc(4.5rem + env(safe-area-inset-bottom)); flex-wrap: wrap; }
+  #air-position { order: 1; flex-basis: 100%; }
+  .air-controls > output { margin-left: auto; }
+  .notice, .notice.player-notice-floating { inset: auto .75rem calc(5rem + env(safe-area-inset-bottom)); width: auto; }
+}

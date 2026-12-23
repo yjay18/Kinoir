@@ -3,7 +3,8 @@ import { state } from './state.js';
 import { bestMatch, splitTitle, mediaTitleKey, releaseYear } from './titlematch.js';
 import { wikiGenres, wikiPoster } from './wikimeta.js';
 
-export const stripTags = s => String(s || '').replace(/<[^>]+>/g, '').trim();
+const CHARACTERS = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&nbsp;': ' ' };
+export const stripTags = s => String(s || '').replace(/<[^>]+>/g, '').replace(/&(?:amp|lt|gt|quot|#39|nbsp);/g, c => CHARACTERS[c]).trim();
 
 export const withTimeout = (p, ms = 5000) =>
   Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);

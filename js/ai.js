@@ -2,7 +2,7 @@
    The server decides which provider runs (API key first, else Ollama). */
 
 import { state, saveLibrary, isAirClient } from './state.js';
-import { releaseYear as yearOf } from './titlematch.js';
+import { blurb, titleYear } from './artwork.js';
 import { generateOllamaTags } from './taxonomy.js';
 
 /* Stream a chat through /api/concierge (Ollama-style NDJSON), calling onToken per
@@ -52,12 +52,10 @@ export async function llmJson(prompt) {
   try { return m ? JSON.parse(m[0]) : null; } catch { return null; }
 }
 
-export { yearOf };
-
 async function summarize(item) {
   const text = await llmComplete(
     `Write a spoiler-free summary of the ${item.type === 'show' ? 'TV series' : 'film'} ` +
-    `"${item.title}"${yearOf(item) ? ` (${yearOf(item)})` : ''} in 2 or 3 sentences: the premise, ` +
+    `"${item.title}"${titleYear(item) ? ` (${titleYear(item)})` : ''} in 2 or 3 sentences: the premise, ` +
     'the tone, and who it suits. Plain text only. If you do not know this exact title, reply UNKNOWN.' +
     (item.subtitle ? `\n\nReference description: ${item.subtitle}` : ''));
   return /^unknown\b/i.test(text) ? '' : text.slice(0, 700);
@@ -66,7 +64,7 @@ async function summarize(item) {
 async function fetchScores(item) {
   const r = await fetch('/api/ai/scores', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title: item.wikiTitle || item.title, year: yearOf(item), type: item.type })
+    body: JSON.stringify({ title: item.wikiTitle || item.title, year: titleYear(item), type: item.type })
   });
   const j = await r.json().catch(() => ({}));
   if (r.status === 501) return undefined;          // no API key: try again once one is added
@@ -79,7 +77,7 @@ const scoring = new Set();
 
 export const isScoring = id => scoring.has(id);
 
-/* Look scores up again (the detail page's ↻ button, or a stale/missing entry on open). */
+/* Look scores up again: asked for on the Reviews tab, or because they are missing or old. */
 export async function refreshScores(item) {
   if (!item || isAirClient || scoring.has(item.id)) return false;
   scoring.add(item.id);
@@ -92,14 +90,14 @@ export async function refreshScores(item) {
   } finally { scoring.delete(item.id); }
 }
 
-/* Runs only when a title's page is opened: fill a missing summary, and look up
-   scores when there are none yet or they are over 30 days old.
+/* Runs only when a title's page is opened: write a summary if there is no description at all, and
+   look up scores when there are none yet or they are over 30 days old.
    Resolves true when something changed and the view should re-render. */
 export async function enrichDetail(item) {
   if (!item || isAirClient || tried.has(item.id)) return false;
   tried.add(item.id);
   const jobs = [];
-  if (!item.aiSummary) jobs.push(summarize(item).then(s => {
+  if (!blurb(item)) jobs.push(summarize(item).then(s => {
     if (s) { item.aiSummary = s; saveLibrary(); }
     return Boolean(s);
   }));

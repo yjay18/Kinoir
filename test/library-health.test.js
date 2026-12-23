@@ -12,27 +12,23 @@ const season = (number, count, missing = []) => ({ episodes: Array.from({ length
   season: number, number: i + 1, available: !missing.includes(i + 1)
 })) });
 
-test('missing ranges compact consecutive real episode numbers and whole seasons', async () => {
+test('missing episodes read as ranges of their real numbers, and seasons without a file share a line', async () => {
   const { missingEpisodeSummary } = await import('../js/health-format.js');
   const item = { seasons: [season(1, 14, Array.from({ length: 13 }, (_, i) => i + 1)),
-    season(2, 3, [1, 2, 3]), season(3, 10, [4, 9])] };
-  const summary = missingEpisodeSummary(item, available);
-  assert.equal(summary.label, 'S1 E1–E13 · S2 · S3 E4, E9');
-  assert.equal(summary.available, 9);
-  assert.equal(summary.total, 27);
-  assert.equal(summary.missing, 18);
-  assert.deepEqual(summary.seasons.map(s => s.label), ['S1 E1–E13', 'S2', 'S3 E4, E9']);
+    season(2, 3, [1, 2, 3]), season(3, 2, [1, 2]), season(4, 10, [4, 9]), season(5, 1, [1]), season(7, 1, [1])] };
+  assert.deepEqual(missingEpisodeSummary(item, available), { total: 31, missing: 22, lines: [
+    'Season 1, episodes 1 to 13', 'Seasons 2 to 3', 'Season 4, episodes 4, 9', 'Season 5', 'Season 7'] });
 });
 
 test('Specials and gapped seasons use metadata numbers, regardless of array positions', async () => {
-  const { missingEpisodeSummary, compactEpisodes } = await import('../js/health-format.js');
+  const { missingEpisodeSummary, ranges } = await import('../js/health-format.js');
   const item = { seasons: [season(0, 2, [1, 2]), { episodes: [
     { season: 27, number: 9 }, { season: 27, number: 4 },
     { season: 27, number: 5 }, { season: 27, number: 20, available: true }
   ] }] };
-  assert.equal(missingEpisodeSummary(item, available).label, 'S0 · S27 E4–E5, E9');
-  assert.equal(compactEpisodes([13, 1, 2, 2, 3, 9]), 'E1–E3, E9, E13');
-  assert.equal(compactEpisodes([]), '');
+  assert.deepEqual(missingEpisodeSummary(item, available).lines, ['Specials', 'Season 27, episodes 4 to 5, 9']);
+  assert.equal(ranges([13, 1, 2, 2, 3, 9]), '1 to 3, 9, 13');
+  assert.equal(ranges([]), '');
 });
 
 test('availability alone controls missing episodes, including stale files and future dates', async () => {
@@ -42,11 +38,9 @@ test('availability alone controls missing episodes, including stale files and fu
     { season: 7, number: 2, link: 'drive', available: true },
     { season: 7, number: 3, airdate: '2099-01-01' }
   ] }, { episodes: [] }] };
-  assert.equal(missingEpisodeSummary(item, available).label, 'S7 E1, E3');
+  assert.deepEqual(missingEpisodeSummary(item, available).lines, ['Season 7, episodes 1, 3']);
   assert.equal(missingEpisodeSummary({ seasons: [season(4, 2)] }, available).missing, 0);
-  assert.deepEqual(missingEpisodeSummary({}, available), {
-    total: 0, available: 0, missing: 0, seasons: [], label: ''
-  });
+  assert.deepEqual(missingEpisodeSummary({}, available), { total: 0, missing: 0, lines: [] });
 });
 
 async function runtimeWorker(harness) {
@@ -122,7 +116,7 @@ test('runtime route uses only saved movie paths and returns quietly on failure o
     { id: 'movie', type: 'movie', localPath: '/saved/movie.mkv' },
     { id: 'show', type: 'show', localPath: '/saved/show.mkv' }
   ] }));
-  const { server } = await startServer(root, 0, root, { air: { enabled: true, token: 'test-token' } });
+  const { server } = await startServer(root, 0, root, { air: { find: token => token === 'test-token', can: () => true } });
   t.after(() => new Promise(resolve => server.close(resolve)));
   const post = body => fetch(`http://127.0.0.1:${server.address().port}/api/runtime`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)

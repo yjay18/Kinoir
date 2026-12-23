@@ -1,182 +1,156 @@
-/* Hover teaser previews: stitch a few short segments of a local file into a tiny,
-   low-bitrate MP4 (H.264/AAC, hardware-encoded via VideoToolbox where possible)
-   and cache it in the shareable library folder. A separate JSONL
-   manifest maps title ids to preview files; watch history is never involved. */
-
-const { spawn } = require('child_process');
-const fsp = require('fs/promises');
-const path = require('path');
+/* Preview clips live independently of the original media and watch history.
+   The manifest is a quality index. A missing row never hides a playable clip. */
+const { spawn } = require('node:child_process');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 const media = require('./media');
 
+const PREVIEW_VERSION = 3;
 const SEGMENTS = 4;
 const SEG_SECONDS = 2.5;
-const WIDTH = 720;
-const PREVIEW_VERSION = 2;   // v2 keeps source audio when one is available
 
-const building = new Map();  // id -> in-flight promise (dedup concurrent builds)
-let buildTail = Promise.resolve(); // serialize ffmpeg work across different titles
-
-function run(bin, args) {
+function run(args) {
   return new Promise((resolve, reject) => {
-    const proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const proc = spawn(media.ffmpegPath(), ['-nostdin', '-hide_banner', '-loglevel', 'error', ...args],
+      { stdio: ['ignore', 'ignore', 'pipe'], timeout: 180000 });
     let err = '';
-    proc.stderr.on('data', d => (err += d));
+    proc.stderr.on('data', d => { err = (err + d).slice(-2000); });
     proc.on('error', reject);
     proc.on('close', code => code === 0 ? resolve()
-      : reject(new Error(err.split('\n').filter(Boolean).pop() || `ffmpeg exit ${code}`)));
+      : reject(new Error(err.split('\n').filter(Boolean).pop() || 'Preview encoding failed')));
   });
 }
 
-function previewKey(id) {
-  return path.posix.join('previews', path.basename(String(id)) + '.mp4');
-}
+async function encode(file, tmp) {
+  const info = await media.probe(file);
+  if (!info.ok || !info.width || !info.height) throw new Error('Cannot read preview source');
+  if (info.duration < 30) throw new Error('Video too short for a preview');
 
-function previewPath(dataRoot, id) {
-  // ids are app-generated (alnum), but basename() guards against anything odd
-  return path.join(dataRoot, 'library', previewKey(id));
-}
-
-async function recordPreview(dataRoot, id) {
-  const dir = path.join(dataRoot, 'library');
-  const target = path.join(dir, 'previews.jsonl');
-  await fsp.mkdir(dir, { recursive: true });
-  let entries = [];
-  try {
-    entries = (await fsp.readFile(target, 'utf8')).split(/\r?\n/)
-      .filter(Boolean).map(line => JSON.parse(line)).filter(entry => entry?.id !== id);
-  } catch { /* first preview or a malformed legacy manifest */ }
-  entries.push({ id, file: previewKey(id), version: PREVIEW_VERSION });
-  const tmp = path.join(dir, `.previews.${process.pid}.${Date.now()}.tmp`);
-  await fsp.writeFile(tmp, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n', 'utf8');
-  await fsp.rename(tmp, target);
-}
-
-async function hasPreview(dataRoot, id) {
-  try { return (await fsp.stat(previewPath(dataRoot, id))).size > 0; }
-  catch { return false; }
-}
-
-// The generated clip is the durable asset. Discover it from disk rather than
-// relying solely on previews.jsonl, so removing/moving the original movie file
-// can never make an already-generated preview disappear from the app.
-async function listAvailable(dataRoot) {
-  const dir = path.join(dataRoot, 'library', 'previews');
-  let entries;
-  try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
-  catch { return []; }
-  const available = [];
-  for (const entry of entries) {
-    if (!entry.isFile() || !/^[\w-]+\.mp4$/.test(entry.name)) continue;
-    const id = entry.name.slice(0, -4);
-    if (await hasPreview(dataRoot, id))
-      available.push({ id, file: previewKey(id), version: PREVIEW_VERSION });
-  }
-  return available.sort((a, b) => a.id.localeCompare(b.id));
-}
-
-async function reusePreview(dataRoot, id) {
-  if (!await hasPreview(dataRoot, id)) return false;
-  // Repair/add the manifest entry for older clients while keeping the MP4 as
-  // the source of truth. This never needs the original full-length video.
-  await recordPreview(dataRoot, id);
-  return true;
-}
-
-async function buildPreview(dataRoot, id, file) {
-  const out = previewPath(dataRoot, id);
-  let info = null;
-  if (await hasPreview(dataRoot, id)) {
-    const cached = await media.probe(out);
-    if (cached?.acodec) {
-      await recordPreview(dataRoot, id);
-      return out;
-    }
-    // Old previews were deliberately silent. Keep one only when its source is
-    // genuinely video-only; otherwise fall through and replace it with v2.
-    info = await media.probe(file);
-    if (!info?.acodec) {
-      await recordPreview(dataRoot, id);
-      return out;
+  const inputs = [], filters = [], links = [];
+  for (let i = 0; i < SEGMENTS; i++) {
+    // Stay out of the ending and opening credits. Seek before decoding each excerpt.
+    const start = info.duration * (.08 + .62 * (i + .2 + Math.random() * .6) / SEGMENTS);
+    inputs.push('-ss', start.toFixed(2), '-t', String(SEG_SECONDS), '-threads', '2', '-i', file);
+    filters.push(`[${i}:${info.videoIndex}]setpts=PTS-STARTPTS[v${i}]`);
+    links.push(`[v${i}]`);
+    if (info.acodec) {
+      filters.push(`[${i}:a:0]aresample=48000,asetpts=PTS-STARTPTS[a${i}]`);
+      links.push(`[a${i}]`);
     }
   }
-  if (building.has(id)) return building.get(id);
+  filters.push(`${links.join('')}concat=n=${SEGMENTS}:v=1:a=${info.acodec ? '1[v][a]' : '0[v]'}`);
+  const scale = "scale=w='min(iw,1920)':h='min(ih,1080)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos";
+  const tone = info.hdr ? 'zscale=t=linear:npl=100,format=gbrpf32,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,' : '';
+  filters.push(`[v]fps=${Math.min(info.fps || 24,30)},${scale},${tone}format=yuv420p[vout]`);
+  const args = [...inputs, '-filter_complex', filters.join(';'), '-map', '[vout]',
+    ...(info.acodec ? ['-map', '[a]', '-c:a', 'aac', '-ac', '2', '-b:a', '160k'] : ['-an']),
+    '-movflags', '+faststart', '-y'];
+  const software = () => run([...args, '-c:v', 'libx264', '-crf', '18', '-preset', 'veryfast', '-threads', '4', tmp]);
+  if (process.platform === 'darwin') {
+    await run([...args, '-c:v', 'h264_videotoolbox', '-b:v', info.width > 1280 ? '8M' : '5M', tmp]).catch(software);
+  } else await software();
+  const result = await media.probe(tmp);
+  if (!result.ok || result.duration < SEGMENTS * SEG_SECONDS - 1 || (info.acodec && !result.acodec))
+    throw new Error('Incomplete preview, keeping previous clip');
+  return result;
+}
 
-  const job = buildTail.then(async () => {
-    // Electron resolves its bundled ffmpeg after modules load, so look this up
-    // at build time rather than capturing the system fallback at import time.
-    const ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg';
-    info ||= await media.probe(file);
-    const dur = info && info.duration || 0;
-    if (dur < 30) throw new Error('file too short for a teaser');
+function createPreviewStore(dataRoot, folder) {
+  const library = path.join(dataRoot, 'library');
+  const dir = folder || path.join(library, 'previews');
+  const manifest = path.join(folder || library, 'previews.jsonl');
+  const pending = new Map();
+  let tail = Promise.resolve();
+  function clipPath(id) {
+    if (typeof id !== 'string' || !/^[\w-]+$/.test(id)) throw new Error('Invalid title id');
+    return path.join(dir, id + '.mp4');
+  }
 
-    // segments spread across 8%..85% of the runtime, with a little jitter
-    const lo = dur * 0.08, hi = dur * 0.85;
-    const ts = Array.from({ length: SEGMENTS }, (_, i) =>
-      lo + ((hi - lo) * (i + 0.2 + Math.random() * 0.6)) / SEGMENTS);
-
-    const inputs = [];
-    for (const t of ts) inputs.push('-ss', t.toFixed(2), '-t', String(SEG_SECONDS), '-i', file);
-    const hasAudio = Boolean(info.acodec);
-    const prepared = ts.map((_, i) => {
-      const video = `[${i}:v:0]setpts=PTS-STARTPTS[v${i}]`;
-      const audio = hasAudio
-        ? `;[${i}:a:0]aresample=48000,asetpts=PTS-STARTPTS[a${i}]`
-        : '';
-      return video + audio;
-    }).join(';');
-    const links = ts.map((_, i) => `[v${i}]${hasAudio ? `[a${i}]` : ''}`).join('');
-    const filter = `${prepared};${links}concat=n=${SEGMENTS}:v=1:a=${hasAudio ? 1 : 0}` +
-      `${hasAudio ? '[v][a]' : '[v]'};[v]scale=${WIDTH}:-2,fps=20[vout]` +
-      (hasAudio ? ';[a]aresample=48000[aout]' : '');
-
-    await fsp.mkdir(path.dirname(out), { recursive: true });
-    const tmp = out + '.tmp.mp4';
-    const argsFor = codec => ['-hide_banner', '-loglevel', 'error', ...inputs,
-      '-filter_complex', filter, '-map', '[vout]',
-      ...(hasAudio ? ['-map', '[aout]', '-c:a', 'aac', '-b:a', '96k'] : ['-an']), ...codec,
-      '-movflags', '+faststart', '-y', tmp];
-    try {
+  async function index() {
+    const rows = new Map();
+    const text = await fs.readFile(manifest, 'utf8').catch(err => {
+      if (err.code !== 'ENOENT') throw err;
+      return '';
+    });
+    for (const line of text.split('\n')) {
+      if (!line) continue;
       try {
-        await run(ffmpeg, argsFor(['-c:v', 'h264_videotoolbox', '-b:v', '1000k']));
-      } catch {   // no VideoToolbox (or it rejected the source) — software fallback
-        await run(ffmpeg, argsFor(['-c:v', 'libx264', '-crf', '25', '-preset', 'veryfast']));
+        const {id,version,width,height} = JSON.parse(line);
+        if (typeof id === 'string' && /^[\w-]+$/.test(id))
+          rows.set(id, {id, file:`previews/${id}.mp4`, version:Number(version) || 2, width, height});
+      } catch { /* a single truncated line should not discard the rest */ }
+    }
+    return rows;
+  }
+
+  async function lookup(id, rows) {
+    const st = await fs.lstat(clipPath(id)).catch(() => null);
+    if (!st?.isFile() || !st.size) return null;
+    rows ||= await index().catch(() => new Map());
+    return rows.get(id) || {id, file:`previews/${id}.mp4`, version:2};
+  }
+
+  async function listAvailable() {
+    const entries = await fs.readdir(dir, {withFileTypes:true}).catch(() => []);
+    if (!entries.length) return [];
+    const rows = await index().catch(() => new Map());
+    const clips = entries.filter(e => e.isFile() && /^[\w-]+\.mp4$/.test(e.name));
+    const available = await Promise.all(clips.map(e => lookup(e.name.slice(0,-4),rows)));
+    return available.filter(Boolean).sort((a,b) => a.id.localeCompare(b.id));
+  }
+
+  // Serialise index changes and ffmpeg work. Two requests for the same file share one encode.
+  function enqueue(key, work) {
+    if (pending.has(key)) return pending.get(key);
+    const job = tail.then(work).finally(() => pending.delete(key));
+    pending.set(key,job);
+    tail = job.catch(() => {});
+    return job;
+  }
+
+  function build(id, file) {
+    const out = clipPath(id);
+    return enqueue(out, async () => {
+      if (folder) await fs.access(dir); // never recreate a missing mount as a local directory
+      else await fs.mkdir(dir, {recursive:true});
+      const tmp = path.join(dir,`.${id}.${process.pid}.${Date.now()}.tmp.mp4`);
+      const next = `${manifest}.${process.pid}.tmp`;
+      try {
+        const {width,height} = await encode(file,tmp);
+        const rows = await index();
+        const entry = {id, file:`previews/${id}.mp4`, version:PREVIEW_VERSION, width, height};
+        rows.set(id,entry);
+        await fs.writeFile(next, [...rows.values()].map(row => JSON.stringify(row)).join('\n') + '\n');
+        await fs.rename(tmp,out);
+        await fs.rename(next,manifest);
+        return entry;
+      } finally {
+        await Promise.all([tmp,next].map(f => fs.rm(f,{force:true}).catch(() => {})));
       }
-      await fsp.rename(tmp, out);
-    } finally {
-      await fsp.rm(tmp, { force: true }).catch(() => {});
-    }
-    await recordPreview(dataRoot, id);
-    return out;
-  }).finally(() => building.delete(id));
-  building.set(id, job);
-  buildTail = job.catch(() => {});
-  return job;
+    });
+  }
+
+  // Stills only ever decode a saved clip. Browsing never pulls in the original movie.
+  async function still(id) {
+    const clip = clipPath(id);
+    const target = clip + '.jpg';
+    const source = await fs.lstat(clip);
+    if (!source.isFile() || !source.size) throw new Error('Missing clip');
+    const cached = await fs.lstat(target).catch(() => null);
+    if (cached?.isFile() && cached.size && cached.mtimeMs >= source.mtimeMs) return target;
+    return enqueue(target, async () => {
+      const tmp = target + '.tmp.jpg';
+      try {
+        await run(['-i',clip,'-frames:v','1','-q:v','2','-y',tmp]);
+        await fs.rename(tmp,target);
+        return target;
+      } finally {
+        await fs.rm(tmp,{force:true}).catch(() => {});
+      }
+    });
+  }
+
+  return {dir, clipPath, listAvailable, lookup, build, still};
 }
 
-// Only decode the cached teaser. A still must never bring a cloud movie online.
-const stills = new Map();
-let stillQueue = Promise.resolve();
-async function previewStill(dataRoot, id) {
-  const clip = previewPath(dataRoot, id);
-  const target = clip + '.jpg';
-  const source = await fsp.stat(clip);
-  const cached = await fsp.stat(target).catch(() => null);
-  if (cached?.size && cached.mtimeMs >= source.mtimeMs) return target;
-  if (stills.has(target)) return stills.get(target);
-  const job = stillQueue.then(async () => {
-    const tmp = target + '.tmp.jpg';
-    try {
-      await run(process.env.FFMPEG_PATH || 'ffmpeg', ['-loglevel', 'error', '-i', clip,
-        '-frames:v', '1', '-q:v', '2', '-y', tmp]);
-      await fsp.rename(tmp, target);
-      return target;
-    } finally {
-      await fsp.rm(tmp, { force: true }).catch(() => {});
-    }
-  }).finally(() => stills.delete(target));
-  stills.set(target, job);
-  stillQueue = job.catch(() => {});
-  return job;
-}
-
-module.exports = { previewStill, buildPreview, hasPreview, listAvailable, reusePreview, previewKey, previewPath };
+module.exports = { createPreviewStore, PREVIEW_VERSION };

@@ -1,18 +1,17 @@
-/* Library cleanup: duplicates, wrong matches and missing episodes.
-   Runs inside a modal opened from Settings → Library health. */
+/* Check library: duplicates, wrong matches and missing episodes. */
 
 import { state, store, saveLibrary, isAirClient } from './state.js';
-import { $, esc, toast } from './dom.js';
-import { llmJson, yearOf } from './ai.js';
+import { $, $$, choices, esc, toast } from './dom.js';
+import { llmJson } from './ai.js';
 import { lookupShow, tvmazeEpisodes, lookupMovie, withTimeout } from './metadata.js';
 import { render } from './views.js';
 import { isEpisodeAvailable } from './progress.js';
 import { refreshLocalAvailability } from './local-media.js';
 import { missingEpisodeSummary } from './health-format.js';
 import { movieWarning, mediaTitleKey as norm } from './titlematch.js';
-import { managedCover } from './artwork.js';
+import { managedCover, titleYear } from './artwork.js';
 import { coverSrc } from './covers.js';
-import { formatShowDates } from './format.js';
+import { formatShowDates, plural } from './format.js';
 import { openAddModal } from './modals.js';
 
 let currentDups = [];
@@ -30,16 +29,16 @@ function dupGroups(library) {
   for (const list of byKey.values()) {
     if (list.length < 2) continue;
     // Never let one undated entry join two different remakes.
-    const distinctYears = new Set(list.map(yearOf).filter(Boolean));
+    const distinctYears = new Set(list.map(titleYear).filter(Boolean));
     const used = new Set();
     list.forEach((item, i) => {
       if (used.has(i)) return;
       const cluster = [item];
       used.add(i);
-      const y = yearOf(item);
+      const y = titleYear(item);
       for (let j = i + 1; j < list.length; j++) {
         if (used.has(j)) continue;
-        const y2 = yearOf(list[j]);
+        const y2 = titleYear(list[j]);
         const id = item.imdbId || item.tvmazeId;
         const other = list[j].imdbId || list[j].tvmazeId;
         if (id && other && String(id) !== String(other)) continue;
@@ -135,39 +134,24 @@ function mergeDuplicates(gi) {
   dropItems(new Set(sorted.slice(1).map(i => i.id)));
   fillDuplicates();
   render();
-  toast(`Merged ${group.length - 1} into “${keep.title}” ✓`);
+  toast(`${keep.title} is one title now`);
 }
 
-function removeDuplicates(gi) {
-  const group = currentDups[gi];
-  if (!group) return;
-  const sorted = [...group].sort((a, b) => dataScore(b) - dataScore(a));
-  dropItems(new Set(sorted.slice(1).map(i => i.id)));
-  fillDuplicates();
-  render();
-  toast(`Removed ${sorted.length - 1} duplicate${sorted.length - 1 === 1 ? '' : 's'} ✓`);
+/* A tab with how many it found, and its list or a line when there is nothing. */
+function fill(tab, rows, none, count = rows.length) {
+  const pane = $(`[data-check-pane="${tab}"]`);
+  if (!pane) return;
+  $(`[data-check="${tab}"]`).dataset.count = count || '';
+  pane.innerHTML = rows.join('') || `<p class="quiet">${none}</p>`;
 }
 
 function fillDuplicates() {
-  const box = $('[data-cleanup-body="duplicates"]');
-  if (!box) return;
-  const groups = dupGroups(state.library);
-  currentDups = groups;
-  if (!groups.length) { box.innerHTML = '<div class="cleanup-empty">No duplicate titles found ✓</div>'; return; }
-  box.innerHTML = groups.map((group, gi) => {
-    const sorted = [...group].sort((a, b) => dataScore(b) - dataScore(a));
-    const names = group.map(i => `<b>${esc(i.title)}</b>${yearOf(i) ? ` (${esc(yearOf(i))})` : ''}`).join(', ');
-    return `<div class="cleanup-row">
-      <div class="cleanup-copy">
-        <div>${names}</div>
-        <small>${group.length} entries · ${group[0].type === 'show' ? 'Series' : 'Film'}</small>
-      </div>
-      <div class="cleanup-actions">
-        <button type="button" class="pill-btn small accent focusable" data-dup-merge="${gi}">Merge</button>
-        <button type="button" class="pill-btn small focusable" data-dup-remove="${gi}">Remove</button>
-      </div>
-    </div>`;
-  }).join('');
+  currentDups = dupGroups(state.library);
+  fill('duplicates', currentDups.map((group, gi) => {
+    const [{ title, type }] = group, years = [...new Set(group.map(titleYear).filter(Boolean))];
+    return `<div class="line"><b>${esc(title)}</b><small>${type === 'show' ? 'Show' : 'Film'}${years.length ? `, ${esc(years.join(' and '))}` : ''}, in your library ${group.length === 2 ? 'twice' : `${group.length} times`}</small>
+      <button type="button" class="btn" data-dup-merge="${gi}">Merge</button></div>`;
+  }), 'Every title is there only once.');
 }
 
 /* ---------- 2. Likely wrong matches ---------- */
@@ -218,57 +202,34 @@ async function llmWrongMatches(candidates) {
     'Include only rows that are genuinely wrong. If none are wrong, respond with [].\n\nRows:\n' + list);
 }
 
-function wrongRowHtml(w, wi) {
-  return `<div class="cleanup-row">
-    <div class="cleanup-copy">
-      <div><b>${esc(w.item.title)}</b>${w.correctTitle ? ` → <b>${esc(w.correctTitle)}</b>` : ''}</div>
-      <small>${esc(w.warning || `File “${w.fileName}” doesn't match the title`)}</small>
-    </div>
-    <div class="cleanup-actions">
-      <button type="button" class="pill-btn small accent focusable" data-wrong-fix="${wi}">${w.warning ? 'Review' : 'Fix'}</button>
-      <button type="button" class="pill-btn small focusable" data-wrong-ignore="${wi}">Ignore</button>
-    </div>
-  </div>`;
-}
-
-function renderWrongList() {
-  const box = $('[data-cleanup-body="wrong"]');
-  if (!box) return;
-  box.innerHTML = currentWrong.length
-    ? currentWrong.map(wrongRowHtml).join('')
-    : '<div class="cleanup-empty">No genuinely wrong matches found ✓</div>';
+function renderWrongList(more = '') {
+  fill('wrong', [...currentWrong.map((w, wi) => `<div class="line"><b>${esc(w.item.title)}</b>
+    <small>${esc(w.warning || `The file is called “${w.fileName}”. That looks like ${w.correctTitle}.`)}</small>
+    <button type="button" class="btn" data-wrong-fix="${wi}">${w.warning ? 'Look at it' : 'Correct it'}</button>
+    <button type="button" class="btn" data-wrong-ignore="${wi}">It is right</button></div>`), more].filter(Boolean),
+  'Every file name fits its title.', currentWrong.length);
 }
 
 async function fillWrong() {
-  const box = $('[data-cleanup-body="wrong"]');
-  if (!box) return;
+  const pane = $('[data-check-pane="wrong"]');
   const ignored = new Set(store.get('cleanupIgnored', []));
   const items = state.library.filter(i => !ignored.has(i.id));
   currentWrong = items.map(item => ({item, warning:movieWarning(item)})).filter(w => w.warning);
-  if (currentWrong.length) renderWrongList();
   const candidates = items
     .filter(i => !movieWarning(i))
     .map(item => ({ item, name: itemFileName(item), overlap: fileTitleOverlap(item) }))
     .filter(c => c.name && c.overlap < WRONG_OVERLAP)
     .slice(0, 60);
-  if (!candidates.length) {
-    if (currentWrong.length) return;
-    box.innerHTML = '<div class="cleanup-empty">No likely wrong matches found ✓</div>';
-    return;
-  }
+  if (!candidates.length) return renderWrongList();
+  renderWrongList('<p class="quiet">Comparing file names with titles</p>');
   const verdicts = await llmWrongMatches(candidates);
-  if (!box.isConnected) return;
-  if (!verdicts) {
-    box.innerHTML += `<div class="cleanup-empty">Couldn't reach the AI provider to review ${candidates.length} candidate${candidates.length === 1 ? '' : 's'}.</div>
-      <button type="button" class="pill-btn small focusable" data-wrong-retry>Try again</button>`;
-    return;
-  }
+  if (!pane.isConnected) return;
+  if (!verdicts) return renderWrongList(`<div class="line"><small>${plural(candidates.length, 'file name')} could not be compared, because no AI service answered.</small>
+    <button type="button" class="btn" data-wrong-retry>Try again</button></div>`);
   for (const v of (Array.isArray(verdicts) ? verdicts : [])) {
-    const idx = +v?.index;
-    const cand = candidates[idx];
-    if (!cand || idx < 0 || idx >= candidates.length) continue;
+    const cand = candidates[+v?.index];
     const correct = String(v?.correctTitle || '').trim();
-    if (!correct || norm(correct) === norm(cand.item.title)) continue;
+    if (!cand || !correct || norm(correct) === norm(cand.item.title)) continue;
     currentWrong.push({ item: cand.item, correctTitle: correct, fileName: cand.name });
   }
   renderWrongList();
@@ -279,7 +240,7 @@ async function fixWrongMatch(item, correctTitle) {
     const info = await withTimeout(lookupMovie(correctTitle), 7500).catch(() => null);
     if (!info) return false;
     item.title = info.title || correctTitle;
-    item.subtitle = info.summary?.slice(0, 180) || '';
+    item.subtitle = info.summary || '';
     if (!item.customCover && managedCover(item.cover)) item.cover = info.image || '';
     item.wikiTitle = info.wikiTitle || '';
     item.imdbId = info.imdbId || '';
@@ -297,8 +258,8 @@ async function fixWrongMatch(item, correctTitle) {
         files.set(`${ep.season}:${ep.number}`, { localPath: ep.localPath || '', link: ep.link || '' });
   item.title = info.title || correctTitle;
   item.tvmazeId = String(info.id);
-  if (info.genres?.length) item.genre = info.genres.slice(0, 2).join(' · ');
-  if (info.summary) item.subtitle = info.summary.slice(0, 180);
+  if (info.genres?.length) item.genre = info.genres.slice(0, 2).join(', ');
+  if (info.summary) item.subtitle = info.summary;
   if (!item.customCover && managedCover(item.cover)) item.cover = info.image || '';
   item.dates = formatShowDates(info);
   if (seasons.length) {
@@ -317,17 +278,17 @@ async function fixWrong(wi) {
   if (!w) return;
   if (w.warning) { openAddModal(w.item.id); return; }
   const btn = $(`[data-wrong-fix="${wi}"]`);
-  if (btn) { btn.disabled = true; btn.textContent = 'Fixing…'; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Looking it up'; }
   if (!await fixWrongMatch(w.item, w.correctTitle)) {
-    if (btn) { btn.disabled = false; btn.textContent = 'Fix'; }
-    toast('No clear match. Edit the title and specify its release year or exact page.');
+    if (btn) { btn.disabled = false; btn.textContent = 'Correct it'; }
+    toast('No clear match. Open the title and choose Edit title and files.');
     return;
   }
   saveLibrary();
   currentWrong.splice(wi, 1);
   renderWrongList();
   render();
-  toast(`Fixed “${w.correctTitle}” ✓`);
+  toast(`That is ${w.correctTitle} now`);
 }
 
 function ignoreWrong(wi) {
@@ -338,121 +299,49 @@ function ignoreWrong(wi) {
   store.set('cleanupIgnored', ignored);
   currentWrong.splice(wi, 1);
   renderWrongList();
-  toast('Ignored — won\'t suggest this again');
 }
 
 /* ---------- 3. Missing episodes ---------- */
 async function fillMissing() {
-  const box = $('[data-cleanup-body="missing"]');
-  if (!box) return;
   await refreshLocalAvailability({ force: true });
-  if (!box.isConnected) return;
   const rows = state.library.filter(item => item.type === 'show')
-    .map(item => ({ item, summary: missingEpisodeSummary(item, isEpisodeAvailable) }))
-    .filter(row => row.summary.missing)
-    .sort((a, b) => b.summary.missing - a.summary.missing ||
-      String(a.item.title || '').localeCompare(String(b.item.title || '')));
-  if (!rows.length) { box.innerHTML = '<div class="cleanup-empty">No missing episodes found ✓</div>'; return; }
-  box.innerHTML = rows.map(({ item, summary }, i) => {
+    .map(item => ({ item, ...missingEpisodeSummary(item, isEpisodeAvailable) }))
+    .filter(row => row.missing)
+    .sort((a, b) => b.missing - a.missing || a.item.title.localeCompare(b.item.title));
+  fill('missing', rows.map(({ item, total, missing, lines }) => {
     const cover = coverSrc(item);
-    return `<div class="cleanup-missing-show">
-      <button type="button" class="cleanup-missing-toggle focusable" data-missing-toggle
-        aria-expanded="false" aria-controls="cleanup-seasons-${i}">
-        <span class="cleanup-thumb" aria-hidden="true">${cover
-          ? `<img src="${esc(cover)}" alt="" loading="lazy" data-remove-on-error>` : ''}</span>
-        <b class="cleanup-missing-title">${esc(item.title)}</b>
-        <span class="cleanup-missing-count">${summary.available} of ${summary.total} episodes available</span>
-        <span class="cleanup-missing-range" title="${esc(summary.label)}">${esc(summary.label)}</span>
-        <span class="cleanup-chevron" aria-hidden="true">›</span>
-      </button>
-      <ul class="cleanup-season-lines" id="cleanup-seasons-${i}" hidden>
-        ${summary.seasons.map(season => `<li>${esc(season.label)}</li>`).join('')}
-      </ul>
-    </div>`;
-  }).join('');
+    return `<details><summary class="line"><span class="cover">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" data-remove-on-error>` : ''}</span>
+      <b>${esc(item.title)}</b><small>${total - missing} of ${plural(total, 'episode')}</small></summary>
+      <ul>${lines.map(text => `<li>${esc(text)}</li>`).join('')}</ul></details>`;
+  }), 'No episode is missing.');
 }
 
-/* ---------- modal ---------- */
-function selectCleanupTab(button) {
-  const modal = button.closest('.cleanup-modal');
-  modal.querySelectorAll('[data-cleanup-tab]').forEach(tab => {
-    const selected = tab === button;
-    tab.setAttribute('aria-selected', String(selected));
-    tab.tabIndex = selected ? 0 : -1;
-    modal.querySelector(`#${tab.getAttribute('aria-controls')}`).hidden = !selected;
-  });
-  if (button.dataset.cleanupTab === 'missing') void fillMissing();
-}
-
-function onCleanupClick(e) {
-  const tab = e.target.closest('[data-cleanup-tab]');
-  if (tab) { selectCleanupTab(tab); return; }
-  const toggle = e.target.closest('[data-missing-toggle]');
-  if (toggle) {
-    const expanded = toggle.getAttribute('aria-expanded') !== 'true';
-    toggle.setAttribute('aria-expanded', String(expanded));
-    document.getElementById(toggle.getAttribute('aria-controls')).hidden = !expanded;
-    return;
-  }
-  const merge = e.target.closest('[data-dup-merge]');
-  if (merge) { mergeDuplicates(+merge.dataset.dupMerge); return; }
-  const remove = e.target.closest('[data-dup-remove]');
-  if (remove) { removeDuplicates(+remove.dataset.dupRemove); return; }
-  const fix = e.target.closest('[data-wrong-fix]');
-  if (fix) { fixWrong(+fix.dataset.wrongFix); return; }
-  const ignore = e.target.closest('[data-wrong-ignore]');
-  if (ignore) { ignoreWrong(+ignore.dataset.wrongIgnore); return; }
-  if (e.target.closest('[data-wrong-retry]')) { fillWrong(); return; }
-}
-
+/* ---------- dialog ---------- */
 export function openCleanup() {
   if (isAirClient) return;
-  currentDups = [];
-  currentWrong = [];
-  $('#modal-root').innerHTML = `
-  <div class="modal-overlay" data-overlay>
-    <div class="modal glass cleanup-modal" role="dialog" aria-modal="true" aria-labelledby="cleanup-title">
-      <div class="modal-head"><h2 id="cleanup-title">Library health</h2></div>
-      <div class="modal-body">
-        <div class="cleanup-tabs" role="tablist" aria-label="Library health">
-          <button type="button" class="pill-btn small focusable" role="tab" id="cleanup-tab-matches"
-            data-cleanup-tab="matches" aria-selected="true" aria-controls="cleanup-matches">Duplicates &amp; matches</button>
-          <button type="button" class="pill-btn small focusable" role="tab" id="cleanup-tab-missing"
-            data-cleanup-tab="missing" aria-selected="false" aria-controls="cleanup-missing" tabindex="-1">Missing episodes</button>
-        </div>
-        <div id="cleanup-matches" role="tabpanel" aria-labelledby="cleanup-tab-matches">
-        <div class="cleanup-section">
-          <div class="cleanup-h"><span class="cleanup-spinner"></span> Duplicates</div>
-          <div data-cleanup-body="duplicates"></div>
-        </div>
-        <div class="cleanup-section">
-          <div class="cleanup-h"><span class="cleanup-spinner"></span> Likely wrong matches</div>
-          <div data-cleanup-body="wrong"></div>
-        </div>
-        </div>
-        <div id="cleanup-missing" role="tabpanel" aria-labelledby="cleanup-tab-missing" hidden>
-          <div data-cleanup-body="missing" aria-live="polite"><div class="cleanup-empty">Checking availability…</div></div>
-          <p class="cleanup-missing-note">Add files to a scan folder or paste Drive links, then press Scan.</p>
-        </div>
-      </div>
-      <div class="modal-foot">
-        <button type="button" class="pill-btn" data-action="close-modal">Done</button>
-      </div>
-    </div>
+  const tabs = [['duplicates', 'Duplicates'], ['wrong', 'Wrong titles'], ['missing', 'Missing episodes']];
+  $('#modal-root').innerHTML = `<div class="modal-overlay" data-overlay>
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="cleanup-title">
+      <div class="modal-head"><h2 id="cleanup-title">Check library</h2>${choices('check', 'What to check', tabs, 'duplicates')}</div>
+      <div class="modal-body">${tabs.map(([id], i) =>
+        `<div class="lines" data-check-pane="${id}" aria-live="polite" ${i ? 'hidden' : ''}><p class="quiet">Looking through your library</p></div>`).join('')}</div>
+      <div class="modal-foot"><button type="button" class="btn primary" data-action="close-modal">Done</button></div>
+    </section>
   </div>`;
-  $('.cleanup-modal .modal-body').addEventListener('click', onCleanupClick);
-  $('.cleanup-tabs').addEventListener('keydown', e => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
-    const tabs = [...e.currentTarget.querySelectorAll('[role="tab"]')];
-    const index = tabs.indexOf(e.target);
-    if (index < 0) return;
-    e.preventDefault();
-    const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1
-      : (index + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-    selectCleanupTab(tabs[next]);
-    tabs[next].focus();
-  });
+  const dialog = $('#modal-root .modal');
+  dialog.onclick = e => {
+    const { check, dupMerge, wrongFix, wrongIgnore, wrongRetry } = e.target.dataset;
+    if (check) {
+      $$('[data-check]', dialog).forEach(tab => tab.setAttribute('aria-pressed', tab === e.target));
+      $$('[data-check-pane]', dialog).forEach(pane => { pane.hidden = pane.dataset.checkPane !== check; });
+    }
+    if (dupMerge) mergeDuplicates(+dupMerge);
+    if (wrongFix) void fixWrong(+wrongFix);
+    if (wrongIgnore) ignoreWrong(+wrongIgnore);
+    if (wrongRetry !== undefined) void fillWrong();
+  };
+  $('[data-check]', dialog).focus();
   fillDuplicates();
-  fillMissing();
-  fillWrong();
+  void fillMissing();
+  void fillWrong();
 }

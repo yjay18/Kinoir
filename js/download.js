@@ -1,11 +1,10 @@
-/* Google Drive files on the Mac: stream state hint and download-with-progress
-   button on the detail page. "Download" makes Drive keep the file on disk in
-   place (electron/drive.js), so the existing Play button then starts instantly.
-   State lives in module maps so re-renders keep showing live progress. */
+/* Downloading a title's Google Drive files, from the title page. Drive then keeps the file on
+   disk in place (electron/drive.js), so the same Play button starts at once.
+   State lives in module maps, so a page drawn again keeps showing live progress. */
 
 import { state, isAirClient, saveLibrary } from './state.js';
 import { driveFileId, isMountedDrive } from './drive.js';
-import { esc } from './dom.js';
+import { $ } from './dom.js';
 import { hasMissingLocalFile, hasMissingLocalMedia, refreshLocalAvailability } from './local-media.js';
 
 const jobs = new Map();          // path -> latest job from the main process
@@ -29,54 +28,34 @@ function drivePaths(item) {
 const available = () => !isAirClient && Boolean(window.kinoir?.driveDownload);
 
 function fmtBytes(n) {
-  if (n >= 1e9) return `${(n / 1e9).toFixed(2)} GB`;
-  if (n >= 1e6) return `${(n / 1e6).toFixed(1)} MB`;
-  return `${Math.round(n / 1e3)} KB`;
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)} GB`;
+  return `${Math.round(n / 1e6)} MB`;
 }
 
-function viewFor(item) {
-  const paths = drivePaths(item);
-  if (!paths.some(p => fileStates.has(p) || jobs.has(p))) return { mode: 'none', html: '' };
-  const isShow = item.type === 'show';
-  const active = paths.map(p => jobs.get(p)).filter(job => job && ACTIVE.has(job.state));
-  if (active.length) {
-    const job = active.find(j => j.state === 'downloading') || active[0];
-    const pct = Math.round((job.pct || 0) * 100);
-    const label = (job.state === 'queued' ? 'Waiting…'
-      : `${pct}% · ${fmtBytes(job.done)} of ${fmtBytes(job.total)}${job.speed ? ` · ${fmtBytes(job.speed)}/s` : ''}`) +
-      (active.length > 1 ? ` · ${active.length - 1} more queued` : '');
-    return { mode: 'progress', pct: job.pct || 0, label, html: `
-      <span class="drive-progress" role="progressbar" aria-label="Downloading from Google Drive"
-        aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
-        <span class="drive-bar"><span class="drive-fill" style="transform:scaleX(${job.pct || 0})"></span></span>
-        <span class="drive-label">${esc(label)}</span>
-      </span>
-      <button class="pill-btn focusable" data-drive-cancel>Cancel</button>` };
-  }
-  const online = paths.filter(p => fileStates.get(p) === 'online');
-  const error = paths.map(p => jobs.get(p)).find(job => job?.state === 'error')?.error;
-  if (!online.length) return { mode: 'done', html: `<span class="badge drive-done">✓ Downloaded</span>
-    <span class="drive-hint">Play starts instantly</span>` };
-  return { mode: 'online', html: `
-    <button class="pill-btn focusable" data-drive-start>${isShow ? 'Download season' : 'Download'}</button>
-    <span class="drive-hint">☁ ${isShow && online.length > 1 ? `${online.length} episodes stream` : 'Streams'} from Drive</span>
-    ${error ? `<span class="drive-error" role="alert">${esc(error)}</span>` : ''}` };
+/* The one download worth showing for this page: running, then waiting, then failed. */
+function statusOf(all) {
+  const active = all.filter(job => ACTIVE.has(job.state));
+  const job = active.find(j => j.state === 'downloading') || active[0] || all.find(j => j.state === 'error');
+  if (!job) return null;
+  if (job.state === 'error') return { name: 'Download failed', detail: job.error, action: 'start', label: 'Try again' };
+  const size = job.total ? `${fmtBytes(job.done)} of ${fmtBytes(job.total)}` : '';
+  return { name: job.state === 'queued' ? 'Waiting to download' : `${Math.round(job.pct * 100)}% downloaded`,
+    detail: [size, active.length > 1 && `${active.length - 1} more`].filter(Boolean).join(', '), action: 'cancel', label: 'Cancel' };
 }
 
-function update(el, item) {
-  const view = viewFor(item);
-  if (view.mode === 'progress' && el.dataset.mode === 'progress') {
-    // Patch in place so the bar animates smoothly between events.
-    el.querySelector('.drive-fill').style.transform = `scaleX(${view.pct})`;
-    el.querySelector('.drive-label').textContent = view.label;
-    el.querySelector('.drive-progress').setAttribute('aria-valuenow', Math.round(view.pct * 100));
-    return;
-  }
-  const hadFocus = el.contains(document.activeElement);
-  el.dataset.mode = view.mode;
-  el.innerHTML = view.html;
-  el.hidden = view.mode === 'none';
-  if (hadFocus) el.querySelector('button')?.focus({ preventScroll: true });
+function sync(item) {
+  const paths = drivePaths(item), status = statusOf(paths.map(p => jobs.get(p)).filter(Boolean));
+  const el = $('#view [data-drive-dl]'), offer = $('#title-menu [data-drive-start]');
+  if (offer) offer.hidden = Boolean(status) || !paths.some(p => fileStates.get(p) === 'online');
+  if (!el) return;
+  el.hidden = !status;
+  if (!status) return;
+  $('b', el).textContent = status.name;
+  $('small', el).textContent = status.detail;
+  const button = $('button', el);
+  button.textContent = status.label;
+  button.toggleAttribute('data-drive-cancel', status.action === 'cancel');
+  button.toggleAttribute('data-drive-start', status.action === 'start');
 }
 
 function listen() {
@@ -85,34 +64,27 @@ function listen() {
   window.kinoir.onDriveProgress(job => {
     jobs.set(job.path, job);
     if (job.state === 'done') fileStates.set(job.path, 'local');
-    const el = document.querySelector('[data-drive-dl]');
-    const item = el && state.library.find(i => i.id === el.dataset.driveDl);
-    if (item) update(el, item);
+    const item = state.view.name === 'detail' && state.library.find(i => i.id === state.view.id);
+    if (item) sync(item);
   });
   window.kinoir.driveDownloads().then(list => list.forEach(job => jobs.set(job.path, job))).catch(() => {});
 }
 
-export function downloadButtonHtml(item) {
-  if (!available() || !drivePaths(item).length) return '';
-  return `<span class="drive-dl" data-drive-dl="${esc(item.id)}" hidden></span>`;
-}
+export const downloadHtml = item => available() && drivePaths(item).length
+  ? '<span class="download" data-drive-dl hidden><span><b></b><small></small></span><button class="focusable"></button></span>' : '';
 
-export function bindDownload(root, item) {
-  const el = root.querySelector('[data-drive-dl]');
-  if (!el || !available()) return;
+// Progress events (sent before these calls return) update the page.
+export const startDownload = item => window.kinoir.driveDownload(drivePaths(item).filter(p => fileStates.get(p) === 'online'));
+export const cancelDownload = item => window.kinoir.driveCancel(drivePaths(item));
+
+export function showDownload(item) {
+  if (!available()) return;
   listen();
-  update(el, item);
+  sync(item);
   window.kinoir.driveState(drivePaths(item)).then(states => {
     for (const [p, s] of Object.entries(states)) fileStates.set(p, s);
-    if (el.isConnected) update(el, item);
+    if (state.view.id === item.id) sync(item);
   }).catch(() => {});
-  el.onclick = e => {
-    // Progress events (sent before these calls return) update the page.
-    const paths = drivePaths(item);
-    if (e.target.closest('[data-drive-cancel]')) window.kinoir.driveCancel(paths);
-    else if (e.target.closest('[data-drive-start]'))
-      window.kinoir.driveDownload(paths.filter(p => fileStates.get(p) === 'online'));
-  };
 }
 
 /* Titles added by Drive link play through Google's web player, which asks for a

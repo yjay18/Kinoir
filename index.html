@@ -2,101 +2,64 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#04080e">
 <title>Kinoir</title>
-<script src="js/boot-theme.js"></script>
-<link rel="stylesheet" href="css/styles.css">
-<link rel="stylesheet" href="css/picker.css">
-<link rel="stylesheet" href="css/insights.css">
-<link rel="stylesheet" href="css/library-tools.css">
-<link rel="stylesheet" href="css/voice.css">
-<link rel="stylesheet" href="css/drive.css">
-<link rel="stylesheet" href="css/episodes.css">
-<link rel="stylesheet" href="css/chat-context.css">
-<link rel="stylesheet" href="css/nocturne.css">
+<link rel="stylesheet" href="css/moonlight.css">
+<link rel="stylesheet" href="css/dialogs.css">
+<link rel="stylesheet" href="css/player.css">
 </head>
 <body>
-  <!-- Ambient background -->
-  <div class="bg" aria-hidden="true">
-    <div class="orb orb-1"></div>
-    <div class="orb orb-2"></div>
-    <div class="orb orb-3"></div>
-    <div class="grain"></div>
-  </div>
-
-  <!-- Top bar -->
   <header class="topbar">
-    <button class="brand" id="brand" type="button" title="Home (H)">Kinoir</button>
-    <nav class="sections" aria-label="Library">
-      <button data-collection="all">Home</button>
-      <button data-collection="movie">Movies</button>
-      <button data-collection="show">Shows</button>
-      <button id="btn-chat" title="AI Concierge (C)">Concierge</button>
+    <button type="button" class="brand" id="brand" title="Home (H)">Kinoir</button>
+    <button type="button" class="icon-btn" id="btn-back" title="Back (Esc)" aria-label="Back" hidden><i class="ic ic-caret-left" aria-hidden="true"></i></button>
+    <nav aria-label="Library">
+      <button type="button" data-collection="all">Home</button>
+      <button type="button" data-collection="movie">Movies</button>
+      <button type="button" data-collection="show">Shows</button>
+      <button type="button" data-collection="channels" hidden>Channels</button>
+      <button type="button" id="btn-chat" title="Concierge (C)" aria-controls="chat-panel" aria-expanded="false">Concierge</button>
     </nav>
     <div class="topbar-actions">
       <div class="topbar-search">
-        <label for="search-input" title="Search (/)">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
-          <span class="sr-only">Search your library</span>
-        </label>
-        <input id="search-input" type="search" placeholder="Search library" autocomplete="off">
-        <span id="voice-slot"></span>
+        <label class="icon-btn" for="search-input" title="Search (/)"><i class="ic ic-magnifying-glass" aria-hidden="true"></i><span class="sr-only">Search your library</span></label>
+        <input id="search-input" type="search" placeholder="Title, person or mood" autocomplete="off" spellcheck="false">
       </div>
-      <button popovertarget="library-menu" id="btn-menu" title="Library menu" aria-label="Library menu">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
-      </button>
-      <div id="library-menu" popover>
-        <button id="btn-picker">Pick a movie <kbd>P</kbd></button>
-        <button id="btn-add">Add title <kbd>A</kbd></button>
-        <button id="btn-edit">Edit title <kbd>E</kbd></button>
-        <button id="btn-scan-menu">Scan folders</button>
-        <button id="btn-repair">Review library</button>
-        <button id="btn-scope" title="Suggestion scope">Library only</button>
-        <button id="btn-settings">Settings <kbd>S</kbd></button>
+      <button type="button" class="icon-btn" id="btn-menu" popovertarget="library-menu" title="Library" aria-label="Library"><i class="ic ic-list" aria-hidden="true"></i></button>
+      <button type="button" class="icon-btn" id="btn-settings" title="Settings (S)" aria-label="Settings"><i class="ic ic-gear-six" aria-hidden="true"></i></button>
+      <div class="menu" id="library-menu" popover>
+        <a id="air-remote" href="/js/remote.html" hidden>Use this phone as a remote</a>
+        <button type="button" id="btn-picker">Help me pick</button>
+        <button type="button" id="btn-add">Add a title</button>
+        <button type="button" id="btn-scan-menu">Scan folders</button>
+        <button type="button" id="btn-repair">Check library</button>
       </div>
     </div>
   </header>
 
-  <!-- Main view -->
   <main id="view" tabindex="-1"></main>
 
-  <!-- Chat panel -->
-  <aside id="chat-panel" class="chat-panel glass" hidden>
-    <div class="chat-head">
-      <div>
-        <div class="chat-title">Concierge</div>
-        <div class="chat-sub" id="chat-sub">Library only</div>
-      </div>
-      <div class="chat-scope" aria-label="Suggestion scope">
-        <button type="button" class="mode-btn active" id="chat-scope-library" title="Only suggest from your library">Library</button>
-        <button type="button" class="mode-btn" id="chat-scope-outside" title="Allow outside suggestions">Anywhere</button>
-      </div>
-      <button class="pill-btn small icon-only" id="chat-refresh" title="Refresh Concierge context" aria-label="Refresh Concierge context">⟳</button>
-      <button class="pill-btn small" id="chat-close" title="Close (Esc)" aria-label="Close Concierge">✕</button>
-    </div>
+  <aside class="chat-panel" id="chat-panel" aria-labelledby="chat-title" hidden>
+    <header>
+      <h2 id="chat-title">Concierge</h2>
+      <button type="button" class="icon-btn" id="chat-close" title="Close (Esc)" aria-label="Close the Concierge"><i class="ic ic-x" aria-hidden="true"></i></button>
+      <span class="options" role="group" aria-label="Where suggestions come from">
+        <button type="button" id="chat-scope-library" aria-pressed="true">My library</button>
+        <button type="button" id="chat-scope-outside" aria-pressed="false">Anywhere</button>
+      </span>
+    </header>
     <div class="chat-messages" id="chat-messages"></div>
-    <form class="chat-inputrow" id="chat-form">
-      <input id="chat-input" type="text" placeholder="What should I watch tonight?" autocomplete="off">
-      <button id="chat-stop" type="button" hidden>Stop</button>
-      <button class="pill-btn accent" type="submit" aria-label="Send message">↑</button>
+    <form id="chat-form">
+      <label class="sr-only" for="chat-input">Your question</label>
+      <input id="chat-input" type="text" placeholder="Ask about a title" autocomplete="off">
+      <button type="button" id="chat-stop" hidden>Stop</button>
+      <button type="submit" class="icon-btn" title="Send" aria-label="Send"><i class="ic ic-arrow-up" aria-hidden="true"></i></button>
     </form>
   </aside>
 
-  <!-- Modals -->
   <div id="modal-root"></div>
 
-  <!-- Key hints -->
-  <footer class="keybar glass">
-    <span><kbd>↑↓←→</kbd> Navigate</span>
-    <span><kbd>⏎</kbd> Select</span>
-    <span><kbd>⎋</kbd> Back</span>
-    <span><kbd>/</kbd> Search</span>
-    <span><kbd>A</kbd> Add</span>
-    <span><kbd>C</kbd> Concierge</span>
-    <span><kbd>S</kbd> Settings</span>
-  </footer>
-
-  <script defer src="js/card-hover.js"></script>
   <script type="module" src="js/app.js"></script>
 </body>
 </html>

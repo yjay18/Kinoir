@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#04080e">
+<title>Kinoir remote</title>
+<link rel="stylesheet" href="/css/moonlight.css">
+<link rel="stylesheet" href="/css/remote.css">
+</head>
+<body>
+<main>
+  <section id="picture">
+    <b id="number"></b>
+    <p id="status" role="status"></p>
+    <h1>Connecting</h1>
+    <p id="episode"></p>
+  </section>
+  <div id="playing" hidden>
+    <div class="film"><div></div><input id="position" type="range" min="0" aria-label="Position in the film"></div>
+    <div class="times"><b id="time"></b><button class="btn" data-cmd="skip-segment"></button><span id="left"></span></div>
+    <div id="keys">
+      <div class="transport">
+        <button data-cmd="back" aria-label="Back 10 seconds"><i class="ic ic-rewind"></i></button>
+        <button class="play-disc" data-cmd="pause"><i class="ic"></i></button>
+        <button class="play-disc gold" data-cmd="cut"><i class="ic"></i><small></small></button>
+        <button data-cmd="forward" aria-label="Forward 10 seconds"><i class="ic ic-fast-forward"></i></button>
+      </div>
+      <div class="volume"><button class="icon-btn" data-cmd="mute"><i class="ic"></i></button><input id="volume" type="range" min="0" max="100" aria-label="Volume"><i class="ic ic-speaker-high"></i></div>
+      <div class="dial"></div>
+      <div class="tv-keys">
+        <button data-cmd="channel-last">Last</button><button data-cmd="guide">Guide</button><button data-cmd="mute"></button><button data-cmd="pause"></button>
+      </div>
+      <div class="steps">
+        <span><button data-cmd="quieter" aria-label="Quieter"><i class="ic ic-minus"></i></button>Sound<button data-cmd="louder" aria-label="Louder"><i class="ic ic-plus"></i></button></span>
+        <span><button data-cmd="channel-down" aria-label="Channel down"><i class="ic ic-caret-down"></i></button>Channel<button data-cmd="channel-up" aria-label="Channel up"><i class="ic ic-caret-up"></i></button></span>
+      </div>
+    </div>
+    <div class="more-keys">
+      <button data-cmd="again"><i class="ic ic-arrow-counter-clockwise"></i><span><b>Say again</b><small>With subtitles</small></span></button>
+      <button data-open="ask"><i class="ic ic-chat-circle"></i><span><b>Ask</b><small>No spoilers</small></span></button>
+      <button data-open="subtitles"><i class="ic ic-closed-captioning"></i><span><b>Subtitles</b><small>On this phone</small></span></button>
+      <button data-cmd="queue"><i class="ic ic-timer"></i><span><b></b><small></small></span></button>
+      <button data-cmd="restart"><i class="ic ic-skip-back"></i><span><b>Start over</b><small>From the beginning</small></span></button>
+    </div>
+  </div>
+  <footer><a class="btn" href="/index.html" hidden>Watch on this phone</a></footer>
+</main>
+<dialog id="subtitles" aria-labelledby="subtitles-title">
+  <header><h2 id="subtitles-title">Subtitles</h2><button class="icon-btn" data-close aria-label="Close"><i class="ic ic-x"></i></button></header>
+  <div class="lines"></div>
+  <label class="switch">Also on the Mac <input type="checkbox" class="toggle" data-cmd="sub-visibility"></label>
+  <div class="film"><div></div></div>
+  <button class="start-title" data-cmd="replay"><span class="play-disc"><i class="ic ic-play"></i></span><span><b>Play that line again</b><small></small></span></button>
+</dialog>
+<dialog id="ask" aria-labelledby="ask-title">
+  <header><h2 id="ask-title">Ask the film</h2><button class="icon-btn" data-close aria-label="Close"><i class="ic ic-x"></i></button></header>
+  <div class="answers" aria-live="polite"><p class="quiet">It knows only what has been shown so far. Your question, the dialogue up to now and the current picture go to the model chosen on your Mac.</p></div>
+  <form><input aria-label="Your question" placeholder="Ask about anything so far" maxlength="800" autocomplete="off" enterkeyhint="send" required><button class="icon-btn" aria-label="Ask"><i class="ic ic-arrow-up"></i></button></form>
+</dialog>
+<script type="module" src="/js/remote.js"></script>
+</body>
+</html>

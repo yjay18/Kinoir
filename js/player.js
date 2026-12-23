@@ -53,6 +53,7 @@ export async function initLocalPlayer(id, s = 0, e = 0) {
     generation++;
     ready = false;
     clearTimeout(watchdog);
+    video.replaceChildren();         // before hls.js lets go: it switches every track on for a moment, and each would load
     hls?.destroy();
     hls = null;
     video.removeAttribute('src');
@@ -64,20 +65,18 @@ export async function initLocalPlayer(id, s = 0, e = 0) {
     controller.abort();
     clearTimeout(idle);
     dispose();
-    fetch('/hls/' + key, { method: 'DELETE' }).catch(() => {});
   };
-  message('Checking source…');
+  message('Opening the film');
   const info = await fetch('/probe/' + key, { signal }).then(r => r.json()).catch(() => null);
   if (signal.aborted) return;
   if (!info?.ok) {
-    message('Can’t open the source. Check the file or Drive connection.', true);
+    message('The file cannot be opened. Is it still there, and is Google Drive running on the Mac?', true);
     retry.onclick = () => initLocalPlayer(id, s, e);
     return;
   }
   const duration = info.duration || 0;
-  const size = info.width && info.height ? `${info.width} × ${info.height}` : '';
-  $('#air-source').textContent = [size, info.hdr && 'HDR ' + info.hdr].filter(Boolean).join(' · ');
-  quality.replaceChildren(new Option('Source resolution', '0'),
+  $('#air-source').textContent = [info.height && `${info.height}p`, info.hdr && `HDR ${info.hdr}`].filter(Boolean).join(', ');
+  quality.replaceChildren(new Option('Full quality', '0'),
     ...(info.qualities || []).map(h => new Option(h + 'p', String(h))));
   quality.hidden = quality.options.length < 2;
   seek.hidden = !duration;
@@ -102,7 +101,7 @@ export async function initLocalPlayer(id, s = 0, e = 0) {
   };
   const wait = () => {
     clearTimeout(watchdog);
-    watchdog = setTimeout(() => message('Playback stalled. Retry or select a lower resolution.', true), 12000);
+    watchdog = setTimeout(() => message('Nothing has arrived for a while. Try again, or choose a lower quality.', true), 12000);
   };
   const startStream = async (target, autoplay = true) => {
     const subtitle = Array.from(video.textTracks).findIndex(track => track.mode === 'showing');
@@ -113,25 +112,8 @@ export async function initLocalPlayer(id, s = 0, e = 0) {
     const token = crypto.getRandomValues(new Uint32Array(2)).join('-');
     session = `/hls/${key}/${quality.value}/${start}-${token}`;
     const src = session + '/index.m3u8';
-    message(start ? `Opening at ${formatClock(start)}…` : 'Preparing stream…');
+    message(start ? `Opening at ${formatClock(start)}` : 'Opening the film');
     wait();
-    video.replaceChildren();
-    for (const [index, sub] of (info.subs || []).entries()) {
-      const track = document.createElement('track');
-      track.kind = 'subtitles';
-      track.label = sub.lang || `Track ${sub.index}`;
-      track.srclang = 'und';
-      track.default = index === (rev === 1 ? 0 : subtitle);
-      track.onload = () => {
-        if (!start || rev !== generation) return;
-        for (const cue of Array.from(track.track.cues || [])) {
-          if (cue.endTime <= start) track.track.removeCue(cue);
-          else { cue.startTime = Math.max(0, cue.startTime - start); cue.endTime -= start; }
-        }
-      };
-      track.src = `/subs/${key}/${sub.index}.vtt`;
-      video.appendChild(track);
-    }
     video.autoplay = autoplay;
     try {
       // Chromium advertises native HLS but can jump to the growing playlist's
@@ -145,13 +127,16 @@ export async function initLocalPlayer(id, s = 0, e = 0) {
         hls = new Hls({ maxBufferLength: 30, enableWorker: true, startPosition: 0, lowLatencyMode: false,
           liveSyncDurationCount: 86400, initialLiveManifestSize: 1 });
         hls.on(Hls.Events.ERROR, (_evt, data) => {
-          if (rev === generation && data.fatal) message('Stream interrupted. Retry this position.', true);
+          if (rev === generation && data.fatal) message('The connection was interrupted.', true);
         });
         hls.loadSource(src);
         hls.attachMedia(video);
       }
+      video.append(...(info.subs || []).map((sub, index) => Object.assign(document.createElement('track'), {
+        kind: 'subtitles', label: sub.lang || `Track ${sub.index}`, srclang: 'und',
+        default: index === (rev === 1 ? 0 : subtitle), src: `/subs/${key}/${start}/${sub.index}.vtt` })));
       if (autoplay) video.play().catch(() => {});
-    } catch { if (rev === generation) message('Couldn’t load the stream.', true); }
+    } catch { if (rev === generation) message('This film cannot be played here.', true); }
   };
   const on = (name, fn) => video.addEventListener(name, fn, { signal });
   on('loadedmetadata', () => {
@@ -169,10 +154,10 @@ export async function initLocalPlayer(id, s = 0, e = 0) {
   on('canplay', playable);
   on('waiting', () => {
     if (!ready) return;
-    message('Buffering…');
+    message('Loading');
     wait();
   });
-  on('error', () => { if (video.error) message('Can’t play this stream.', true); });
+  on('error', () => { if (video.error) message('This film cannot be played here.', true); });
   on('timeupdate', () => {
     if (!ready) return;
     position = start + video.currentTime;

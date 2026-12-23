@@ -110,7 +110,7 @@ function generate(packsRoot, resourcesDir, key, videoPath) {
 
   (async () => {
     const whisper = resolveWhisper(resourcesDir, packsRoot);
-    if (!whisper) throw new Error('Whisper is optional and is not installed. Open Settings → Components to set it up.');
+    if (!whisper) throw new Error('This needs the free Whisper program. Set it up under Settings, Subtitles.');
 
     job.state = 'downloading-model';
     const model = await resolveModel(packsRoot, pct => { job.pct = pct; });
@@ -141,29 +141,4 @@ function generate(packsRoot, resourcesDir, key, videoPath) {
   return job;
 }
 
-/* Sidecar as servable WebVTT: .vtt passes through, .srt converts once into a temp cache. */
-const vttCache = new Map();   // srt path -> converted vtt path
-async function sidecarVtt(videoPath) {
-  const side = sidecarFor(videoPath);
-  if (!side) return null;
-  if (side.endsWith('.vtt')) return side;
-  if (vttCache.has(side) && fs.existsSync(vttCache.get(side))) return vttCache.get(side);
-  const out = path.join(await fsp.mkdtemp(path.join(os.tmpdir(), 'kinoir-vtt-')), 'sub.vtt');
-  try {
-    await run(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', '-i', side, '-y', out]);
-  } catch (err) {
-    await fsp.rm(path.dirname(out), { recursive: true, force: true }).catch(() => {});
-    throw err;
-  }
-  vttCache.set(side, out);
-  return out;
-}
-
-function cleanup() {
-  for (const out of vttCache.values()) {
-    try { fs.rmSync(path.dirname(out), { recursive: true, force: true }); } catch { /* gone */ }
-  }
-  vttCache.clear();
-}
-
-module.exports = { generate, status, sidecarFor, sidecarVtt, cleanup, resolveWhisper, resolveModelPath };
+module.exports = { generate, status, sidecarFor, resolveWhisper, resolveModelPath };

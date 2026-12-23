@@ -146,7 +146,7 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
     { name: 'Season 1', episodes: ['First light', null] },
     { name: 'Season 2', episodes: ['Four corners', 'Focus'] }
   ] };
-  await player.play(win, file, { requestId: id, title: 'Alignment chart', episode: 'S2 · E1 — Four corners', hasNext: true, series }, '', onEvent);
+  await player.play(win, file, { requestId: id, title: 'Alignment chart', episode: 'S2 E1 Four corners', hasNext: true, series }, '', onEvent);
   await eventFor(id, 'loaded');
   await attached();
   const { value: duration } = await eventFor(id, 'duration');
@@ -156,7 +156,7 @@ async function checkSettings({ ui, player, win, tmp, onEvent, eventFor, attached
   }, 'Now Playing registration');
   const nowPlaying = ui.nowPlaying();
   assert.equal(nowPlaying.title, 'Alignment chart');
-  assert.equal(nowPlaying.episode, 'S2 · E1 — Four corners');
+  assert.equal(nowPlaying.episode, 'S2 E1 Four corners');
   assert.equal(nowPlaying.next, true);
   player.command(['set', 'pause', 'yes']);
   await waitFor(() => ui.nowPlaying().paused && ui.nowPlaying().rate === 0, 'Now Playing pauses with the player');

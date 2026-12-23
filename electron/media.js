@@ -3,6 +3,7 @@
    or HLS natively, so the frontend plays the HLS we produce here via hls.js. */
 
 const { spawn } = require('child_process');
+const { createInterface } = require('readline');
 const fs = require('fs');
 const fsp = require('fs/promises');
 const os = require('os');
@@ -13,24 +14,16 @@ const path = require('path');
 const ffmpegPath = () => process.env.FFMPEG_PATH || 'ffmpeg';
 const TEXT_SUB_CODECS = /^(subrip|srt|ass|ssa|mov_text|webvtt|text)$/i;
 
-// key ("id/s/e") -> { dir, proc, done, created, subs }
+// key ("id/s/e/quality/start-token") -> { dir, proc, done, created }
 const sessions = new Map();
-const subDirs = new Map();
 const SESSION_TTL = 30 * 60 * 1000;
 
 function killSession(key) {
   const s = sessions.get(key);
-  if (s) {
-    sessions.delete(key);
-    try { s.proc?.kill('SIGKILL'); } catch { /* gone */ }
-    if (s.dir) fsp.rm(s.dir, { recursive: true, force: true }).catch(() => {});
-  }
-  const subDir = subDirs.get(key);
-  if (subDir) {
-    subDirs.delete(key);
-    fsp.rm(subDir, { recursive: true, force: true }).catch(() => {});
-  }
-  return Boolean(s || subDir);
+  if (!s) return;
+  sessions.delete(key);
+  try { s.proc?.kill('SIGKILL'); } catch { /* gone */ }
+  if (s.dir) fsp.rm(s.dir, { recursive: true, force: true }).catch(() => {});
 }
 
 function sweep() {
@@ -48,15 +41,13 @@ function killAllSessions() {
     try { fs.rmSync(s.dir, { recursive: true, force: true }); } catch { /* gone */ }
   }
   sessions.clear();
-  for (const [, dir] of subDirs) {
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* gone */ }
-  }
-  subDirs.clear();
 }
 
 /* Probe with `ffmpeg -i` (ffprobe may be absent) and scrape stderr. */
 function parseProbe(stderr) {
   const info = { ok: true, vcodec: '', acodec: '', duration: 0, subs: [], qualities: [] };
+  const chapters = [...stderr.matchAll(/Chapter #\d+:\d+: start ([\d.]+)/g)].map(m => Number(m[1]));
+  if (chapters.length) info.chapters = chapters;
   const dm = stderr.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
   if (dm) info.duration = Number(dm[1]) * 3600 + Number(dm[2]) * 60 + Number(dm[3]);
   for (const line of stderr.split('\n')) {
@@ -66,6 +57,8 @@ function parseProbe(stderr) {
     if (kind === 'Video' && !info.vcodec && !line.includes('attached pic')) {
       info.videoIndex = +idx;
       info.vcodec = codec;
+      const rate = line.match(/,\s*(\d+(?:\.\d+)?) fps\b/);
+      if (rate) info.fps = +rate[1];
       const dimensions = line.match(/,\s*(\d{2,5})x(\d{2,5})\b/);
       if (dimensions) {
         info.width = +dimensions[1];
@@ -158,23 +151,18 @@ async function ensureHls(key, file, info, quality = 0, start = 0) {
   return sess.ready;
 }
 
-/* Extract one embedded text subtitle track to WebVTT (cached in the session dir). */
-async function subtitleVtt(key, file, subIndex) {
-  const sess = sessions.get(key);
-  let dir = sess?.dir || subDirs.get(key);
-  if (!dir) {
-    dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kinoir-sub-'));
-    subDirs.set(key, dir);
-  }
-  const out = path.join(dir, `sub_${subIndex}.vtt`);
-  try { const st = await fsp.stat(out); if (st.size > 0) return out; } catch { /* build it */ }
-  await new Promise((resolve, reject) => {
-    const proc = spawn(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', '-i', file,
-      '-map', `0:${subIndex}`, '-c:s', 'webvtt', out]);
-    proc.on('error', reject);
-    proc.on('close', code => code === 0 ? resolve() : reject(new Error('subtitle extract failed')));
-  });
-  return out;
+/* One text subtitle track as WebVTT, timed from `start`. The lines go out while the file is being read:
+   reading a whole film from Google Drive takes minutes. */
+function streamSubtitles(file, stream, start, res) {
+  const early = Math.min(start, 10);         // a line that began before `start` can still be on screen
+  const proc = spawn(ffmpegPath(), ['-nostdin', '-v', 'error', '-ss', String(start - early), '-i', file, '-map', `0:${stream}`,
+    '-output_ts_offset', String(-early), '-avoid_negative_ts', 'disabled', '-flush_packets', '1', '-f', 'webvtt', 'pipe:1'],
+    { stdio: ['ignore', 'pipe', 'ignore'] });
+  // That line gets a negative time, which browsers would skip.
+  createInterface({ input: proc.stdout }).on('line', line => res.write(line.replace(/^.*-.* --> (?=\d)/, '00:00.000 --> ') + '\n'))
+    .on('close', () => res.end());
+  proc.on('error', () => res.destroy());
+  res.on('close', () => proc.kill('SIGKILL'));
 }
 
-module.exports = { TEXT_SUB_CODECS, ffmpegPath, parseProbe, hlsArgs, probe, ensureHls, subtitleVtt, killSession, killAllSessions, sessions };
+module.exports = { TEXT_SUB_CODECS, ffmpegPath, parseProbe, hlsArgs, probe, ensureHls, streamSubtitles, killSession, killAllSessions, sessions };

@@ -6,7 +6,7 @@ let embedder = null;
 
 // Fully offline: the model is served from /models/ and ONNX's WASM from js/vendor/
 // (both put there by scripts/bundle-model.sh); remote fetches are blocked by the CSP.
-export function initSemanticSearch() {
+function initSemanticSearch() {
   env.allowLocalModels = true;
   env.localModelPath = '/models/';
   env.allowRemoteModels = false;
@@ -56,13 +56,13 @@ async function ensureCacheLoaded() {
   return cacheLoaded;
 }
 
-export async function getEmbedding(id) {
+async function getEmbedding(id) {
   if (cache.has(id)) return cache.get(id);
   await ensureCacheLoaded();
   return cache.get(id) ?? null;
 }
 
-export async function saveEmbedding(id, array) {
+async function saveEmbedding(id, array) {
   cache.set(id, array);
   const db = await dbPromise;
   return new Promise(resolve => {
@@ -75,13 +75,13 @@ export async function saveEmbedding(id, array) {
 
 const getExtractor = initSemanticSearch;
 
-export async function embedText(text) {
+async function embedText(text) {
   const ex = await getExtractor();
   const output = await ex(text, { pooling: 'mean', normalize: true });
   return Array.from(output.data);
 }
 
-export function cosineSimilarity(a, b) {
+function cosineSimilarity(a, b) {
   let dot = 0, nA = 0, nB = 0;
   for (let i = 0; i < a.length; i++) {
     dot += a[i] * b[i];

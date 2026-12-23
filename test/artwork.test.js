@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const sharp = require('sharp');
 const { saveImage, refresh, loadIndex, movieInfo } = require('../electron/artwork');
-const { artworkFor, coverImage, wideImage, episodeImage } = require('../js/artwork.js');
+const { artworkFor, blurb, coverImage, wideImage, episodeImage } = require('../js/artwork.js');
 
 async function temporary(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kinoir-art-'));
@@ -92,12 +92,13 @@ test('missing originals use the largest available provider fallback and repair l
     if (src.includes('/original/')) throw new Error('not available');
     return src.includes('/poster/') ? picture(780,1170) : picture(1280,720);
   };
-  const entry = (await refresh(root,[item],{getImage})).film;
+  const getJson = async () => ({});
+  const entry = (await refresh(root,[item],{getImage,getJson})).film;
   assert.equal(entry.poster.width,780);
   assert.equal(entry.backdrop.width,1280);
   const card = path.join(root,'library/artwork',entry.poster.card);
   await fs.unlink(card);
-  await refresh(root,[item],{getImage});
+  await refresh(root,[item],{getImage,getJson});
   assert.ok((await fs.stat(card)).size);
 });
 
@@ -107,7 +108,7 @@ test('the local service serves saved art and keeps temporary files and stale ent
   const item = {id:'a',title:'Example',type:'movie',imdbId:'tt1234567'};
   const library = [item,{...item,id:'deleted'}];
   const getImage = async src=>src.includes('poster')?picture(960,1440):picture(1920,1080);
-  const index = await refresh(root,library,{getImage});
+  const index = await refresh(root,library,{getImage,getJson:async()=>({})});
   await saveLibrary(root,{library:[item]});
   const {server} = await startServer(root,0,root);
   t.after(() => new Promise(resolve=>server.close(resolve)));
@@ -147,4 +148,44 @@ test('hydrating a catalogue result returns the selected film’s synopsis and ge
   assert.equal(info.summary,'A test film.');
   assert.deepEqual(info.genres,['Comedy']);
   assert.equal(info.year,'2015');
+});
+
+test('keeps genres, director, year and a one-line description beside the pictures and asks for them once', async t => {
+  const root = await temporary(t);
+  const library = [{id:'film',type:'movie',title:'Example',imdbId:'tt1234567',backdrop:'mine',cover:'mine'},
+    {id:'series',type:'show',title:'Example',tvmazeId:4,backdrop:'mine',cover:'mine'},
+    {id:'away',type:'movie',title:'Offline',imdbId:'tt7654321',backdrop:'mine',cover:'mine'}];
+  const before = structuredClone(library);
+  let online = false, calls = 0;
+  const getJson = async url => {
+    calls++;
+    if (url.includes('tt7654321') && !online) throw new Error('offline');
+    if (url.includes('tvmaze')) return {id:4,genres:['Fantasy','Family'],externals:{imdb:'tt1456789'}};
+    const id = url.match(/tt\d+/)[0];
+    return {meta:{id,genres:['Horror','Sci-Fi'],director:['Ana Lind','Bo Ek','Cy Dahl'],releaseInfo:'2019–2022',
+      description:'A complete sentence. A cut one ...'}};
+  };
+  let index = await refresh(root,library,{getJson});
+  assert.deepEqual(library,before);
+  assert.deepEqual([index.film.genres,index.film.director,index.film.year,index.film.about],
+    [['Horror','Sci-Fi'],'Ana Lind and Bo Ek','2019','A complete sentence.']);
+  assert.deepEqual(index.series.genres,['Horror','Sci-Fi','Fantasy']);
+  assert.equal(index.away.genres,undefined);
+  online = true;
+  calls = 0;
+  index = await refresh(root,library,{getJson});
+  assert.equal(calls,1);
+  assert.deepEqual((await loadIndex(root)).away.genres,['Horror','Sci-Fi']);
+  await refresh(root,library,{getJson});
+  assert.equal(calls,1);
+});
+
+test('the short description is made of whole sentences', () => {
+  const long = 'This one goes on ' + 'and on '.repeat(24) + 'until the end.';
+  assert.equal(blurb({subtitle:`From a book by George R.R. Martin. ${long} Then it stops.`},null),'From a book by George R.R. Martin.');
+  assert.equal(blurb({subtitle:'A film by Dr. Lind. It was shot in a single ni'},{about:'She has one night. Then the ice breaks.'}),
+    'She has one night. Then the ice breaks.');
+  assert.equal(blurb({subtitle:'My own words.'},{about:'The catalogue’s words.'}),'My own words.');
+  assert.equal(blurb({subtitle:long},null),long);
+  assert.equal(blurb({},null),'');
 });

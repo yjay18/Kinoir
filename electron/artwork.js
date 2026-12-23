@@ -49,7 +49,7 @@ async function request(url, limit) {
   if (res.status === 429) slots.set(host, Date.now() + Math.max(10000, Number(res.headers.get('retry-after')) * 1000 || 0));
   if (!res.ok || +res.headers.get('content-length') > limit) {
     await res.body?.cancel();
-    throw new Error('Artwork provider returned ' + res.status);
+    throw Object.assign(new Error('Artwork provider returned ' + res.status), {status:res.status});
   }
   let size = 0;
   const parts = [];
@@ -203,6 +203,25 @@ async function sources(item, get) {
   return showImages(item,data);
 }
 
+// The library often has no genre, year or director. Keep the catalogue's own answer beside the artwork.
+async function facts(item, imdbId, get) {
+  const show = item.type === 'show';
+  const [data, maze] = await Promise.all([
+    get(`https://v3-cinemeta.strem.io/meta/${show ? 'series' : 'movie'}/${imdbId}.json`),
+    show && /^\d+$/.test(item.tvmazeId) ? get('https://api.tvmaze.com/shows/' + item.tvmazeId) : {}
+  ]);
+  const meta = data?.meta?.id === imdbId ? data.meta : {};
+  const text = list => (Array.isArray(list) ? list : []).filter(v => typeof v === 'string' && v.length < 80);
+  return {
+    // TVmaze files sitcoms about a family under Family, which reads as suitable for children.
+    genres: [...new Set([...text(meta.genres), ...text(maze?.genres).filter(g => g !== 'Family')])],
+    director: show ? '' : text(meta.director).slice(0,2).join(' and '),
+    year: String(meta.releaseInfo || meta.year || '').match(/^\d{4}/)?.[0] || '',
+    // Long entries arrive cut off, so end them at the last complete sentence, or else the last complete word.
+    about: String(meta.description || '').replace(/(?<=[.!?])\s[^.!?]*\.{3}$/, '').replace(/\s\S*\.{3}$/, '…').slice(0,600)
+  };
+}
+
 async function loadIndex(root) {
   try {
     const data = JSON.parse(await fs.readFile(path.join(directory(root),'index.json'),'utf8'));
@@ -220,7 +239,7 @@ async function batch(list, work) {
   }));
 }
 
-async function refresh(root, library, {getJson=json, getImage=request, force=false, progress=()=>{}} = {}) {
+async function refreshPictures(root, library, {getJson=json, getImage=request, force=false, progress=()=>{}}) {
   const dir = directory(root);
   await fs.mkdir(dir, {recursive:true});
   const index = await loadIndex(root);
@@ -250,6 +269,7 @@ async function refresh(root, library, {getJson=json, getImage=request, force=fal
     if (source.imdbId && row.imdbId && source.imdbId !== row.imdbId) {
       delete row.poster;
       delete row.backdrop;
+      delete row.genres;
     }
     if (source.imdbId) row.imdbId = source.imdbId;
     for (const kind of ['poster','backdrop']) {
@@ -303,6 +323,26 @@ async function refresh(root, library, {getJson=json, getImage=request, force=fal
     if (item.type === 'show') index[item.id].episodeSet = episodeSet(item);
   }
   await save();
+  return index;
+}
+
+async function addFacts(index, library, {getJson=json, progress=()=>{}}) {
+  const unknown = library.filter(item => Object.hasOwn(index,item.id) && index[item.id].imdbId && !index[item.id].genres);
+  let added = 0, failed = 0;
+  await batch(unknown, async item => {
+    if (failed > 4) return;                      // offline: try again on the next refresh
+    const row = index[item.id];
+    const info = await facts(item,row.imdbId,getJson).catch(error => error.status === 404 ? {genres:[]} : null);
+    if (!info) { failed++; return; }
+    Object.assign(row,info);
+    progress({stage:'facts',done:++added,total:unknown.length});
+  });
+  return added;
+}
+
+async function refresh(root, library, options = {}) {
+  const index = await refreshPictures(root,library,options);
+  if (await addFacts(index,library,options)) await atomicWrite(path.join(directory(root),'index.json'),JSON.stringify(index));
   return index;
 }
 

@@ -251,7 +251,7 @@ NSColor *KinoirPlayerAccent(void) {
     NSString *name = t[@"title"], *lang = t[@"lang"];
     NSString *text = name.length && lang.length ? [NSString stringWithFormat:@"%@ (%@)", name, lang]
       : name.length ? name : lang.length ? lang.uppercaseString : [NSString stringWithFormat:@"Track %@", t[@"id"]];
-    if ([t[@"external"] boolValue]) text = [text stringByAppendingString:@" — external"];
+    if ([t[@"external"] boolValue]) text = [text stringByAppendingString:@", from a file"];
     NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:text action:nil keyEquivalent:@""];
     item.representedObject = [t[@"id"] stringValue];
     [_track.menu addItem:item];

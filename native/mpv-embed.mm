@@ -31,7 +31,7 @@ static bool g_loaded = false;
 static mpv_handle *g_mpv = NULL;
 static NSWindow *g_parent = nil, *g_child = nil;
 static NSArray *g_resizeObserver = nil, *g_childObserver = nil;
-static double g_inset = 0, g_right = 0;   // strips left clear for Kinoir's bar (top) and side panel (right)
+static double g_right = 0;                // strip left clear for Kinoir's side panel
 static bool g_pip = false;                // floating mini-player instead of filling the window
 static napi_threadsafe_function g_tsfn = NULL;   // created once, never released
 static bool g_attachedPending = false;
@@ -64,10 +64,22 @@ static NSString *clockText(double t) {
                    : [NSString stringWithFormat:@"%d:%02d", s / 60, s % 60];
 }
 
+@interface KinoirScanlines : NSView
+@end
+@implementation KinoirScanlines
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (void)drawRect:(NSRect)dirty {
+  [[NSColor colorWithWhite:0 alpha:0.19] setFill];
+  for (CGFloat y = 0; y < NSHeight(self.bounds); y += 3)
+    NSRectFillUsingOperation(NSMakeRect(0,y,NSWidth(self.bounds),1),NSCompositingOperationSourceOver);
+}
+@end
+
 @interface KinoirControls : NSObject <NSMenuDelegate>
+@property(strong) KinoirScanlines *scanlines;
 @property(strong) KinoirPlayerPanel *bar, *top, *preview;
 @property(strong) KinoirPlayerSettings *settings;
-@property(strong) NSButton *play, *back10, *fwd10, *mute, *gear, *pip, *next, *close;
+@property(strong) NSButton *segment, *cut, *queue, *ask, *again, *play, *back10, *fwd10, *mute, *gear, *pip, *next, *close;
 @property(strong) NSSlider *volume;
 @property(strong) KinoirTimeline *seek;
 @property(strong) NSPopUpButton *navigation;
@@ -90,7 +102,9 @@ static NSString *clockText(double t) {
 @implementation KinoirControls
 
 - (NSImage *)symbol:(NSString *)name size:(CGFloat)pt {
-  return [[NSImage imageWithSystemSymbolName:name accessibilityDescription:nil]
+  NSImage *icon = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil]
+    ?: [NSImage imageWithSystemSymbolName:@"circle" accessibilityDescription:nil];
+  return [icon
     imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:pt weight:NSFontWeightMedium]];
 }
 
@@ -127,11 +141,26 @@ static NSString *clockText(double t) {
 - (void)installIn:(NSWindow *)w {
   self.window = w;
   NSView *root = w.contentView;
+  self.scanlines = [[KinoirScanlines alloc] initWithFrame:root.bounds];
+  self.scanlines.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  self.scanlines.hidden = YES;
+  [root addSubview:self.scanlines positioned:NSWindowAbove relativeTo:nil];
   self.bar = [KinoirPlayerPanel new];
   self.top = [KinoirPlayerPanel new];
   [root addSubview:self.bar positioned:NSWindowAbove relativeTo:nil];
   [root addSubview:self.top positioned:NSWindowAbove relativeTo:nil];
 
+  self.segment = [NSButton buttonWithTitle:@"" target:self action:@selector(skipSegment:)];
+  self.segment.bordered = NO;
+  self.segment.refusesFirstResponder = YES;
+  self.segment.wantsLayer = YES;
+  self.segment.layer.cornerRadius = 6;
+  self.segment.layer.backgroundColor = KinoirPlayerAccent().CGColor;
+  self.segment.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
+  self.segment.contentTintColor = NSColor.blackColor;
+  self.segment.toolTip = @"Skip this section (I)";
+  self.segment.hidden = YES;
+  [root addSubview:self.segment positioned:NSWindowAbove relativeTo:nil];
   self.mute = [self button:@"speaker.wave.2.fill" size:16 action:@selector(toggleMute:) tip:@"Mute or unmute" in:self.bar];
   self.volume = [self slider:@selector(volumeChanged:) in:self.bar];
   self.volume.maxValue = 100;
@@ -143,6 +172,13 @@ static NSString *clockText(double t) {
   self.play.layer.backgroundColor = [NSColor colorWithSRGBRed:0.98 green:0.96 blue:0.91 alpha:1].CGColor;
   self.play.contentTintColor = [NSColor colorWithWhite:0.11 alpha:1];
   self.fwd10 = [self button:@"goforward.10" size:17 action:@selector(skipForward:) tip:@"Forward 10 seconds" in:self.bar];
+  self.cut = [self button:@"tv" size:17 action:@selector(cutAds:) tip:@"Cut to ads (B)" in:self.bar];
+  self.cut.wantsLayer = YES;
+  self.cut.layer.backgroundColor = KinoirPlayerAccent().CGColor;
+  self.cut.contentTintColor = NSColor.blackColor;
+  self.queue = [self button:@"timer" size:17 action:@selector(queueAds:) tip:@"Ad break in ten minutes or cancel (⌃B)" in:self.bar];
+  self.ask = [self button:@"bubble.left" size:17 action:@selector(askFilm:) tip:@"Ask the film (A)" in:self.bar];
+  self.again = [self button:@"arrow.counterclockwise" size:17 action:@selector(again:) tip:@"Replay the last line with subtitles (R)" in:self.bar];
   self.gear = [self button:@"gearshape" size:18 action:@selector(showSettings:) tip:@"Player settings" in:self.bar];
   self.pip = [self button:@"pip.enter" size:15 action:@selector(togglePip:) tip:@"Picture in picture" in:self.bar];
   self.next = [self button:@"forward.end.fill" size:15 action:@selector(playNext:) tip:@"Next episode" in:self.bar];
@@ -271,6 +307,8 @@ static NSString *clockText(double t) {
     y = 31;
   }
   self.bar.frame = NSMakeRect(round((NSWidth(b) - w) / 2), compact ? 8 : 0, w, h);
+  self.segment.frame = NSMakeRect(NSWidth(b) - (compact ? 142 : 178),
+    MIN(NSHeight(b) - 48, NSMaxY(self.bar.frame) + 10), compact ? 130 : 144, 38);
   self.bar.layer.borderWidth = compact ? 1 : 0;
   self.bar.layer.cornerRadius = compact ? 9 : 0;
   self.bar.layer.backgroundColor = [NSColor colorWithWhite:0.04 alpha:compact ? 0.86 : 0].CGColor;
@@ -316,6 +354,22 @@ static NSString *clockText(double t) {
     self.mute.frame = NSMakeRect(right - 150, y, button, playSize);
     self.volume.frame = NSMakeRect(right - 108, y + 9, 86, 26);
   }
+  BOOL extras = !compact && w >= 760;
+  self.cut.hidden = self.queue.hidden = !extras;
+  self.again.hidden = self.ask.hidden = !extras || w < 890;
+  self.cut.frame = NSMakeRect(pad + 150, y, playSize, playSize);
+  self.cut.layer.cornerRadius = playSize / 2;
+  self.queue.frame = NSMakeRect(pad + 198, y, 35, playSize);
+  self.again.frame = NSMakeRect(pad + 252, y, 38, playSize);
+  self.ask.frame = NSMakeRect(pad + 297, y, 38, playSize);
+  BOOL labels = w >= 1080;
+  self.again.title = labels ? @" Say again" : @"";
+  self.ask.title = labels ? @" Ask" : @"";
+  self.again.imagePosition = self.ask.imagePosition = labels ? NSImageLeft : NSImageOnly;
+  if (labels) {
+    self.again.frame = NSMakeRect(pad + 254, y, 98, playSize);
+    self.ask.frame = NSMakeRect(pad + 370, y, 67, playSize);
+  }
   CGFloat timeW = compact ? 54 : 67, seekY = compact ? 44 : 88;
   self.elapsed.frame = NSMakeRect(pad, seekY + 3, timeW, 19);
   self.remaining.frame = NSMakeRect(w - pad - timeW, seekY + 3, timeW, 19);
@@ -323,8 +377,8 @@ static NSString *clockText(double t) {
 
   if (!compact && w >= 760) {
     self.seek.frame = NSMakeRect(pad - 6, seekY, w - 2 * pad + 12, 24);
-    self.elapsed.frame = NSMakeRect(pad + 150, y + 12, 78, 20);
-    self.remaining.frame = NSMakeRect(pad + 230, y + 12, 78, 20);
+    self.elapsed.frame = NSMakeRect(right - 225, y + 22, 72, 20);
+    self.remaining.frame = NSMakeRect(right - 225, y + 3, 72, 20);
   }
   self.episode.stringValue = g_episode ?: @"";
   self.episode.hidden = !self.episode.stringValue.length;
@@ -394,12 +448,15 @@ static NSString *clockText(double t) {
   if (self.monitor) [NSEvent removeMonitor:self.monitor];
   if (self.resizeObserver) [[NSNotificationCenter defaultCenter] removeObserver:self.resizeObserver];
   self.monitor = nil; self.resizeObserver = nil;
+  [self.segment removeFromSuperview];
+  [self.scanlines removeFromSuperview];
   [self.bar removeFromSuperview];
   [self.top removeFromSuperview];
   [self.preview removeFromSuperview];
 }
 
 - (void)resetFile {
+  self.segment.hidden = YES;
   self.dragging = NO;
   [self closeSettings];
   self.duration = 0;
@@ -412,6 +469,11 @@ static NSString *clockText(double t) {
   [self show];
 }
 
+- (void)skipSegment:(id)sender { cmd(@[@"script-message", @"kinoir", @"skip-segment"]); }
+- (void)cutAds:(id)sender { cmd(@[@"script-message", @"kinoir", @"cut"]); }
+- (void)queueAds:(id)sender { cmd(@[@"script-message", @"kinoir", @"queue"]); }
+- (void)askFilm:(id)sender { cmd(@[@"script-message", @"kinoir", @"ask"]); }
+- (void)again:(id)sender { cmd(@[@"script-message", @"kinoir", @"again"]); }
 - (void)togglePlay:(id)sender { cmd(@[@"cycle", @"pause"]); }
 - (void)skipBack:(id)sender { cmd(@[@"seek", @"-10"]); }
 - (void)skipForward:(id)sender { cmd(@[@"seek", @"10"]); }
@@ -727,14 +789,11 @@ static void allowEmbeddedFrame(NSWindow *window) {
   class_replaceMethod(window.class, selector, (IMP)constrainEmbeddedFrame, method_getTypeEncoding(method));
 }
 
-// The video sits over the window's content.
+// The video fills the window: all of it in full screen, otherwise what is below its title bar.
 static NSRect targetRect() {
   // Electron's simple fullscreen removes Titled but can retain a content-view offset.
   bool fullscreen = (g_parent.styleMask & NSWindowStyleMaskFullScreen) || !(g_parent.styleMask & NSWindowStyleMaskTitled);
-  NSRect r = fullscreen ? g_parent.frame : [g_parent convertRectToScreen:
-    [g_parent.contentView convertRect:g_parent.contentView.bounds toView:nil]];
-  // Fullscreen is all video; windowed keeps Kinoir's bar visible above it.
-  if (!fullscreen) r.size.height = MAX(100, r.size.height - g_inset);
+  NSRect r = fullscreen ? g_parent.frame : [g_parent convertRectToScreen:g_parent.contentLayoutRect];
   r.size.width = MAX(200, r.size.width - g_right);
   return r;
 }
@@ -969,11 +1028,12 @@ static void emit(napi_env env, const char *type, napi_value value) {
 }
 
 static void observeFile() {
-  for (const char *name : {"time-pos", "duration", "chapter", "video-params/w", "video-params/h", "demuxer-cache-duration", "sub-delay", "audio-delay", "sub-speed"})
+  for (const char *name : {"volume", "time-pos", "duration", "chapter", "video-params/w", "video-params/h", "demuxer-cache-duration", "stream-pos", "sub-delay", "audio-delay", "sub-speed"})
     M.observe_property(g_mpv, g_loadId, name, MPV_FORMAT_DOUBLE);
-  for (const char *name : {"pause", "eof-reached", "paused-for-cache"})
+  for (const char *name : {"mute", "pause", "eof-reached", "paused-for-cache", "sub-visibility"})
     M.observe_property(g_mpv, g_loadId, name, MPV_FORMAT_FLAG);
   M.observe_property(g_mpv, g_loadId, "video-params/gamma", MPV_FORMAT_STRING);
+  M.observe_property(g_mpv, g_loadId, "sub-text", MPV_FORMAT_STRING);
   M.observe_property(g_mpv, g_loadId, "media-title", MPV_FORMAT_STRING);
   M.observe_property(g_mpv, g_loadId, "track-list", MPV_FORMAT_NODE);
   M.observe_property(g_mpv, g_loadId, "chapter-list", MPV_FORMAT_NODE);
@@ -1029,7 +1089,12 @@ static void drain(napi_env env, napi_value, void *, void *) {
       NSString *key = [NSString stringWithUTF8String:p->name];
       if (p->format == MPV_FORMAT_NODE) {
         g_props[key] = propertyEntries((mpv_node *)p->data);
-        if ([key isEqual:@"chapter-list"]) [g_ui chaptersChanged];
+        if ([key isEqual:@"chapter-list"]) {
+          [g_ui chaptersChanged];
+          NSData *data = [NSJSONSerialization dataWithJSONObject:g_props[key] options:0 error:nil];
+          if (data && napi_create_string_utf8(env, (const char *)data.bytes, data.length, &v) == napi_ok)
+            emit(env, "chapters", v);
+        }
         if ([key isEqual:@"track-list"]) {
           NSMutableArray *selected = [NSMutableArray array];
           for (NSDictionary *track in g_props[key]) {
@@ -1062,6 +1127,8 @@ static void drain(napi_env env, napi_value, void *, void *) {
       } else {
         if (p->format == MPV_FORMAT_STRING) {
           g_props[key] = [NSString stringWithUTF8String:*(char **)p->data ?: ""] ?: @"";
+          if ([key isEqual:@"sub-text"] && napi_create_string_utf8(env, [g_props[key] UTF8String], NAPI_AUTO_LENGTH, &v) == napi_ok)
+            emit(env, "caption", v);
           if ([key isEqual:@"media-title"]) updateNowPlaying();
           [g_ui property:p->name text:*(char **)p->data];
           [g_ui.settings refreshProperty:key];
@@ -1124,25 +1191,24 @@ static napi_value fail(napi_env env, const char *msg) { napi_throw_error(env, NU
 
 // Reuse a loaded engine and its window when opening another file.
 static napi_value Start(napi_env env, napi_callback_info info) {
-  size_t argc = 6; napi_value a[6];
+  size_t argc = 5; napi_value a[5];
   napi_get_cb_info(env, info, &argc, a, NULL, NULL);
-  if (argc < 4) return fail(env, "start(libPaths, handle, inset, onEvent, [options], [shaderDirectory])");
+  if (argc < 3) return fail(env, "start(libPaths, handle, onEvent, [options], [shaderDirectory])");
   if (g_stopDeferred) return fail(env, "player is still stopping");
   [NSWindow setAllowsAutomaticWindowTabbing:NO];
   if (!loadLib(strings(env, a[0]))) return fail(env, "libmpv not found");
   if (g_callback) { napi_delete_reference(env, g_callback); g_callback = NULL; }
-  napi_create_reference(env, a[3], 1, &g_callback);
+  napi_create_reference(env, a[2], 1, &g_callback);
   if (g_mpv) { setHidden(true); attach(); return NULL; }
 
   void *buf = NULL; size_t len = 0;
   if (napi_get_buffer_info(env, a[1], &buf, &len) != napi_ok || len < sizeof(void *))
     return fail(env, "bad window handle");
   NSView *view = (__bridge NSView *)(*(void **)buf);
-  g_shaderDirectory = argc > 5 ? [NSString stringWithUTF8String:str(env, a[5]).c_str()] : nil;
+  g_shaderDirectory = argc > 4 ? [NSString stringWithUTF8String:str(env, a[4]).c_str()] : nil;
   g_parent = view.window;
   if (!g_parent) return fail(env, "window is not on screen");
   disallowTabs(g_parent);
-  napi_get_value_double(env, a[2], &g_inset);
 
   if (!g_tsfn) {
     napi_value name; napi_create_string_utf8(env, "kinoir-mpv", NAPI_AUTO_LENGTH, &name);
@@ -1171,8 +1237,8 @@ static napi_value Start(napi_env env, napi_callback_info info) {
     {"sub-auto", "fuzzy"}, {"hwdec", "auto-safe"}
   };
   for (auto &o : opts) M.set_option_string(h, o[0], o[1]);
-  if (argc > 4) {                                        // extra "name=value" options from JS
-    for (const auto &kv : strings(env, a[4])) {
+  if (argc > 3) {                                        // extra "name=value" options from JS
+    for (const auto &kv : strings(env, a[3])) {
       size_t eq = kv.find('=');
       if (eq != std::string::npos) M.set_option_string(h, kv.substr(0, eq).c_str(), kv.substr(eq + 1).c_str());
     }
@@ -1184,10 +1250,9 @@ static napi_value Start(napi_env env, napi_callback_info info) {
   g_loadId = 0;
   g_ready = false;
   M.observe_property(h, 0, "vo-configured", MPV_FORMAT_FLAG);
-  M.observe_property(h, 0, "mute", MPV_FORMAT_FLAG);
   M.observe_property(h, 0, "audio-device-list", MPV_FORMAT_NODE);
   M.observe_property(h, 0, "audio-device", MPV_FORMAT_STRING);
-  for (const char *name : {"volume", "video-rotate", "panscan", "speed", "sub-scale"})
+  for (const char *name : {"video-rotate", "panscan", "speed", "sub-scale"})
     M.observe_property(h, 0, name, MPV_FORMAT_DOUBLE);
   M.set_wakeup_callback(h, wakeup, NULL);
   return NULL;
@@ -1198,6 +1263,27 @@ static napi_value Command(napi_env env, napi_callback_info info) {
   napi_get_cb_info(env, info, &argc, a, NULL, NULL);
   if (!g_mpv || argc < 1) return NULL;
   std::vector<std::string> args = strings(env, a[0]);
+  if (args.size() == 2 && args[0] == "kinoir-skip") {
+    NSString *label = [NSString stringWithUTF8String:args[1].c_str()];
+    g_ui.segment.title = [label stringByAppendingString:@"   I"];
+    g_ui.segment.accessibilityLabel = label;
+    g_ui.segment.hidden = !label.length;
+    return NULL;
+  }
+  if (args.size() == 2 && args[0] == "kinoir-strip") {
+    NSData *data = [NSData dataWithBytes:args[1].data() length:args[1].size()];
+    NSDictionary *strip = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    NSMutableArray *colors = [NSMutableArray array];
+    for (NSString *hex in strip[@"colors"]) {
+      unsigned rgb = (unsigned)strtoul(hex.UTF8String+1, NULL, 16);
+      [colors addObject:[NSColor colorWithSRGBRed:(rgb >> 16)/255.0 green:((rgb >> 8)&255)/255.0 blue:(rgb&255)/255.0 alpha:1]];
+    }
+    g_ui.scanlines.hidden = ![strip[@"crt"] boolValue];
+    g_ui.seek.colors = colors;
+    g_ui.seek.breaks = strip[@"breaks"];
+    [g_ui.seek setNeedsDisplay:YES];
+    return NULL;
+  }
   if (args.size() == 2 && args[0] == "kinoir-sync-state") {
     g_props[@"sync-state"] = [NSString stringWithUTF8String:args[1].c_str()];
     [g_ui.settings refreshProperty:@"sync-state"];
@@ -1216,6 +1302,8 @@ static napi_value Command(napi_env env, napi_callback_info info) {
     g_ready = false;
     [g_props removeObjectsForKeys:@[@"sync-state", @"time-pos", @"duration", @"pause", @"paused-for-cache", @"eof-reached", @"media-title", @"track-list", @"chapter-list", @"chapter", @"video-out-params/rotate", @"video-params/w", @"video-params/h", @"video-params/gamma", @"demuxer-cache-duration"]];
     g_mediaFile = args.size() > 1 ? [NSString stringWithUTF8String:args[1].c_str()] : nil;
+    g_ui.scanlines.hidden = YES;
+    g_ui.seek.colors = nil; g_ui.seek.breaks = nil;
     [g_ui resetFile];
     g_right = 0;
     place();

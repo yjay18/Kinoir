@@ -37,12 +37,22 @@ NSString *KinoirChapterTitle(NSDictionary *chapter, NSUInteger index) {
   double duration = MAX(1, self.maxValue);
   CGFloat head = round(width * self.doubleValue / duration), base = NSMinX(travel);
   CGFloat buffered = MIN(width, head + width * MAX(0, self.bufferSeconds) / duration);
-  [[NSColor colorWithWhite:1 alpha:0.23] setFill];
-  NSRectFill(NSMakeRect(base, y - 2, width, 4));
-  [[NSColor colorWithWhite:1 alpha:0.42] setFill];
-  NSRectFill(NSMakeRect(base + head, y - 2, buffered - head, 4));
-  [self.trackFillColor setFill];
-  NSRectFill(NSMakeRect(base, y - 2, head, 4));
+  if (self.colors.count) {
+    CGFloat stripe = width / self.colors.count;
+    for (NSUInteger i = 0; i < self.colors.count; ++i) {
+      [[self.colors[i] colorWithAlphaComponent:i * stripe > head ? 0.56 : 1] setFill];
+      NSRectFillUsingOperation(NSMakeRect(base+i*stripe,y-10,ceil(stripe),20), NSCompositingOperationSourceOver);
+    }
+    [[NSColor colorWithWhite:1 alpha:0.45] setFill];
+    NSRectFillUsingOperation(NSMakeRect(base+head, y-10, buffered-head, 1), NSCompositingOperationSourceOver);
+  } else {
+    [[NSColor colorWithWhite:1 alpha:0.23] setFill];
+    NSRectFill(NSMakeRect(base, y - 2, width, 4));
+    [[NSColor colorWithWhite:1 alpha:0.42] setFill];
+    NSRectFill(NSMakeRect(base + head, y - 2, buffered - head, 4));
+    [self.trackFillColor setFill];
+    NSRectFill(NSMakeRect(base, y - 2, head, 4));
+  }
   [[NSColor colorWithWhite:0.03 alpha:0.96] setFill];
   for (NSDictionary *chapter in self.chapters) {
     double t = [chapter[@"time"] doubleValue];
@@ -50,7 +60,10 @@ NSString *KinoirChapterTitle(NSDictionary *chapter, NSUInteger index) {
     NSRectFill(NSMakeRect(base + round(width * t / duration) - 1, y - 2, 3, 4));
   }
   [self.trackFillColor setFill];
-  NSRectFill(NSMakeRect(base + head - 1, y - 10, 2, 20));
+  for (NSNumber *point in self.breaks)
+    NSRectFill(NSMakeRect(base + round(width * point.doubleValue / duration) - 1, y - 12, 3, 24));
+  if (self.colors.count) [NSColor.whiteColor setFill];
+  NSRectFill(NSMakeRect(base + head - 1, y - 12, 2, 24));
 }
 @end
 

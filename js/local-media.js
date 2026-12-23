@@ -1,6 +1,6 @@
 /* ================= Local media availability =================
    The saved path is only a hint; the desktop server confirms the file still
-   exists before a cover receives its local-download badge. */
+   exists. */
 
 const available = new Set();
 const missing = new Set();
@@ -16,9 +16,6 @@ export const hasMissingLocalMedia = id => missing.has(String(id));
 export const hasMissingLocalFile = key => missingFiles.has(String(key));
 
 function syncBadges() {
-  document.querySelectorAll('[data-local-download]').forEach(badge => {
-    badge.hidden = !available.has(badge.dataset.localDownload);
-  });
   document.querySelectorAll('[data-missing-local]').forEach(element => {
     const id = element.dataset.missingLocal;
     // A stale local path is not an actionable problem when the title can
@@ -30,16 +27,7 @@ function syncBadges() {
     const unavailable = missing.has(button.dataset.localPlay) &&
       !available.has(button.dataset.localPlay);
     button.disabled = unavailable;
-    button.title = unavailable ? 'Relink the local file to play this title' : '';
-  });
-  document.querySelectorAll('[data-local-file-key]').forEach(button => {
-    const unavailable = missingFiles.has(button.dataset.localFileKey);
-    button.classList.toggle('media-unavailable', unavailable);
-    if (button.dataset.hasDrive !== 'true') button.disabled = unavailable;
-    if (unavailable) button.title = button.dataset.hasDrive === 'true'
-      ? 'Local file unavailable — the Drive link will be used'
-      : 'Local file unavailable — edit this episode to relink it';
-    else button.removeAttribute('title');
+    button.title = unavailable ? 'The file has moved or was deleted' : '';
   });
 }
 

@@ -1,47 +1,43 @@
-/* Pure missing-episode summaries; availability is supplied by the caller. */
+/* Missing episodes in words; the caller says what is available. */
 import { episodeCode } from './format.js';
 
-export function compactEpisodes(numbers) {
+/* "1 to 3, 9, 13" */
+export function ranges(numbers) {
   const sorted = [...new Set(numbers)].sort((a, b) => a - b);
-  const ranges = [];
+  const parts = [];
   for (let i = 0; i < sorted.length; i++) {
     const start = sorted[i];
-    while (i + 1 < sorted.length && sorted[i + 1] === sorted[i] + 1) i++;
-    ranges.push(start === sorted[i] ? `E${start}` : `E${start}–E${sorted[i]}`);
+    while (sorted[i + 1] === sorted[i] + 1) i++;
+    parts.push(start === sorted[i] ? `${start}` : `${start} to ${sorted[i]}`);
   }
-  return ranges.join(', ');
+  return parts.join(', ');
 }
 
 export function missingEpisodeSummary(item, isAvailable) {
-  let total = 0, available = 0;
-  const seasons = [];
+  let total = 0, missing = 0;
+  const lines = [];
+  let whole = [];                                 // seasons in a row with nothing there share a line
+  const flush = () => {
+    if (whole.length) lines.push(`Season${whole.length > 1 ? 's' : ''} ${ranges(whole)}`);
+    whole = [];
+  };
   (item.seasons || []).forEach((season, s) => {
     const episodes = season.episodes || [];
-    const missing = [];
-    episodes.forEach((_, e) => {
-      total++;
-      if (isAvailable(item, s, e)) available++;
-      else missing.push(e);
-    });
-    if (!missing.length) return;
-    const seasonCode = episodeCode(item, s, missing[0], ' ').split(' ')[0];
-    const numbers = missing.map(e => Number(episodeCode(item, s, e, ' ').split(' E')[1]));
-    const whole = missing.length === episodes.length;
-    seasons.push({ number: Number(seasonCode.slice(1)), whole,
-      label: whole ? seasonCode : `${seasonCode} ${compactEpisodes(numbers)}` });
+    const gone = episodes.map((_, e) => e).filter(e => !isAvailable(item, s, e));
+    total += episodes.length;
+    missing += gone.length;
+    if (!gone.length) return;
+    const [number, first] = episodeCode(item, s, gone[0]).slice(1).split(' E').map(Number);
+    if (gone.length === episodes.length && number) {
+      if (whole.length && whole.at(-1) !== number - 1) flush();
+      whole.push(number);
+      return;
+    }
+    flush();
+    const numbers = [first, ...gone.slice(1).map(e => Number(episodeCode(item, s, e).split(' E')[1]))];
+    lines.push(!number && gone.length === episodes.length ? 'Specials'
+      : `${number ? `Season ${number}` : 'Specials'}, episode${gone.length > 1 ? 's' : ''} ${ranges(numbers)}`);
   });
-  return { total, available, missing: total - available, seasons,
-    label: joinSeasons(seasons) };
-}
-
-// Runs of wholly missing seasons collapse to "S1–S23" so long shows stay one line.
-function joinSeasons(seasons) {
-  const parts = [];
-  for (let i = 0; i < seasons.length; i++) {
-    const start = seasons[i];
-    if (!start.whole) { parts.push(start.label); continue; }
-    while (seasons[i + 1]?.whole && seasons[i + 1].number === seasons[i].number + 1) i++;
-    parts.push(seasons[i] === start ? start.label : `${start.label}–${seasons[i].label}`);
-  }
-  return parts.join(' · ');
+  flush();
+  return { total, missing, lines };
 }

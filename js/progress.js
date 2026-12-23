@@ -58,14 +58,6 @@ export function setSeasonWatched(item, s, watched = true) {
   saveLibrary();
 }
 
-// Starting an episode means the one you were on before it is finished.
-export function noteEpisodeStarted(item, s, e) {
-  const prev = state.watchLog.find(w => w.itemId === item.id);
-  if (!prev || (prev.s === s && prev.e === e)) return;
-  const before = prev.s < s || (prev.s === s && prev.e < e);
-  if (before && episodeAt(item, prev.s, prev.e)) episodeAt(item, prev.s, prev.e).watched = true;
-}
-
 /* What the user has seen of a title, for spoiler-safe AI context. */
 export function progressSummary(item) {
   if (!item) return null;
@@ -99,19 +91,20 @@ export function finishWatching(id, s = 0, e = 0) {
   else item.watched = true;
   const log = state.watchLog.find(w => w.itemId === id);
   if (log && (log.s ?? 0) === s && (log.e ?? 0) === e) {
-    if (next) Object.assign(log, { s: next.s, e: next.e, pos: undefined, dur: undefined, native: undefined });
+    if (next) Object.assign(log, { s: next.s, e: next.e, pos: undefined, dur: undefined, byte: undefined, native: undefined });
     else state.watchLog = state.watchLog.filter(w => w !== log);
   }
   saveLibrary(); saveLog();
   return next;
 }
 
-export function saveWatchPosition(id, s, e, pos, dur) {
+export function saveWatchPosition(id, s, e, pos, dur, byte) {
   const log = state.watchLog.find(w => w.itemId === id && (w.s ?? 0) === s && (w.e ?? 0) === e);
   if (!log || !(pos > 0)) return;
   if (dur > 0 && pos >= dur * FINISHED) { finishWatching(id, s, e); return; }
   log.pos = Math.floor(pos);
   if (dur > 0) log.dur = Math.floor(dur);
+  log.byte = byte;
   delete log.native;
   saveLog();
 }
@@ -131,9 +124,9 @@ export async function syncNativePositions() {
   for (const { log, path, dur } of rows) {
     const pos = Math.floor(got[path] || 0);
     // Kinoir's own saved spot (embedded or in-app player) wins over an older IINA one.
-    if (pos > 0 && pos !== log.pos && (!log.pos || log.native)) { Object.assign(log, { pos, dur: dur || log.dur, native: true }); changed = true; }
+    if (pos > 0 && pos !== log.pos && (!log.pos || log.native)) { Object.assign(log, { pos, dur: dur || log.dur, byte: undefined, native: true }); changed = true; }
     // IINA forgets a file once it plays to the end, so a vanished entry clears our bar too.
-    else if (!pos && log.native) { delete log.pos; delete log.dur; delete log.native; changed = true; }
+    else if (!pos && log.native) { delete log.pos; delete log.dur; delete log.byte; delete log.native; changed = true; }
   }
   if (changed) saveLog();
   return changed;

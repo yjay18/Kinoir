@@ -9,11 +9,11 @@ const { execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const timers = require('timers/promises');
 
 const CLOUD_ROOT = path.join(os.homedir(), 'Library', 'CloudStorage');
 const SF_DATALESS = 0x40000000;
 const STATE_TTL = 30 * 1000;
-const EMIT_EVERY = 250;          // ms between progress events
 
 function isDrivePath(p, root = CLOUD_ROOT) {
   if (typeof p !== 'string' || !path.isAbsolute(p)) return false;
@@ -64,6 +64,85 @@ async function driveState(paths, now = Date.now()) {
   return result;
 }
 
+/* ---- reading ahead ----
+   Drive answers one request per file at a time, sends at least 4 MB, and takes seconds to
+   start however little is asked for (2 s on an idle Mac, 9 s on a busy one). A player's own
+   small reads pay that price every time, so everything here asks for few, large ranges. */
+
+const MB = 1024 * 1024;
+const FIRST = 4 * MB, LARGEST = 32 * MB, AHEAD = 512 * MB;
+
+// An MP4 keeps its index in one piece, before or after the pictures. Its first bytes tell where: the end of an
+// index at the front (0 when there is none), and the end of the pictures, behind which a player always looks.
+function mp4Layout(head, size) {
+  let front = 0;
+  for (let at = 0; at + 16 <= head.length;) {
+    const type = head.toString('latin1', at + 4, at + 8);
+    let length = head.readUInt32BE(at);
+    if (length === 1) length = Number(head.readBigUInt64BE(at + 8));
+    if (type === 'mdat') return [front, length ? at + length : size];
+    if (length < 8 || (!at && type !== 'ftyp')) return null;
+    at += length;
+    if (type === 'moov') front = at;
+  }
+  return front ? [front, size] : null;
+}
+
+// What a player still has to read before its first picture, given the start of the file: the index, then the scene.
+// `at` is the byte to resume from, 0 for the beginning, null when only the time is known.
+function openingRanges(head, size, at, ahead) {
+  const [front, pictures] = mp4Layout(head, size) || [0, at === 0 ? size : size - FIRST];
+  const start = at === 0 ? front + ahead / 2 : front;                                  // the rest arrives while it plays
+  const scene = at ? [at - Math.min(size / 100, 12 * MB), at + ahead] : [0, 0];        // a keyframe can lie a while back
+  return [[0, start], [pictures, size], scene]
+    .map(([from, to]) => [Math.max(head.length, Math.floor(from)), Math.min(size, Math.ceil(to))])
+    .filter(([from, to]) => to > from);
+}
+
+// Bring in what a player opens with. progress(got, need, asking) runs before each request and at the end.
+async function prebuffer(file, { at = 0, ahead } = {}, signal, progress = () => {}) {
+  signal.throwIfAborted();
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    const { size } = await handle.stat();
+    ahead ||= Math.min(16 * MB, Math.max(FIRST, Math.ceil(size / 300)));               // about 20 seconds of a film
+    const head = Buffer.allocUnsafe(Math.min(size, at === 0 ? ahead : FIRST));
+    const scene = at === null ? FIRST : 0;                                             // the player finds this piece itself
+    progress(0, at === 0 ? head.length : Math.min(size, 2 * FIRST + (scene || ahead)), head.length);
+    let got = (await handle.read(head, 0, head.length, 0)).bytesRead;
+    const ranges = openingRanges(head, size, at, ahead);
+    const need = ranges.reduce((sum, [from, to]) => sum + to - from, got + scene);
+    for (const [from, to] of ranges) {
+      signal.throwIfAborted();
+      progress(got, need, to - from);
+      got += (await handle.read(Buffer.allocUnsafe(to - from), 0, to - from, from)).bytesRead;
+    }
+    signal.throwIfAborted();
+    progress(got, need, scene);
+    return got;
+  } finally { await handle.close(); }
+}
+
+// While a film plays, stay ahead of it. position() is the byte on screen; a jump starts over from there.
+// Requests stay at 16 MB or less, because a jump has to wait for the one under way.
+async function readAhead(file, position, signal) {
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    const { size } = await handle.stat();
+    const buffer = Buffer.allocUnsafe(LARGEST / 2);
+    let from = Infinity, at = 0, length;
+    while (!signal.aborted) {
+      const now = position();
+      if (now < from || now > at) { at = Math.floor(now); from = at - FIRST; length = FIRST; }
+      if (!(at < size && at - now < AHEAD)) { await timers.setTimeout(1000, undefined, { signal }); continue; }
+      const { bytesRead = 0 } = await handle.read(buffer, 0, Math.min(length, size - at), at).catch(() => ({}));
+      if (!bytesRead) { await timers.setTimeout(5000, undefined, { signal }); continue; }           // offline for a moment
+      at += bytesRead;
+      length = Math.min(buffer.length, length * 2);
+    }
+  } finally { await handle.close(); }
+}
+
 /* ---- download manager: one at a time, FIFO queue ---- */
 
 const jobs = new Map();          // path -> job
@@ -111,7 +190,6 @@ function cancel(p) {
   const i = queue.indexOf(job);
   if (i >= 0) queue.splice(i, 1);
   job.state = 'cancelled';
-  job.stream?.destroy();
   emit(job);
   return true;
 }
@@ -120,7 +198,6 @@ function finish(job, state, error = '') {
   if (job.state === 'cancelled') { active = null; return pump(); }
   job.state = state;
   job.error = error;
-  job.stream = null;
   cache.delete(job.path);
   emit(job);
   active = null;
@@ -144,25 +221,26 @@ async function pump() {
   if (job.state === 'cancelled') { active = null; return pump(); }
   job.state = 'downloading';
   emit(job);
-  let lastAt = Date.now(), lastBytes = 0;
-  const stream = job.stream = fs.createReadStream(job.path, { highWaterMark: 1 << 20 });
-  stream.on('data', chunk => {
-    job.done += chunk.length;
-    const now = Date.now();
-    if (now - lastAt >= EMIT_EVERY) {
-      job.speed = nextSpeed(job.speed, job.done - lastBytes, now - lastAt);
-      lastAt = now; lastBytes = job.done;
+  let handle;
+  try {
+    handle = await fs.promises.open(job.path, 'r');
+    const buffer = Buffer.allocUnsafe(LARGEST);
+    for (let length = FIRST; job.done < job.total; length = Math.min(LARGEST, length * 2)) {
+      const started = Date.now();
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(length, job.total - job.done), job.done);
+      if (job.state === 'cancelled' || !bytesRead) break;
+      job.done += bytesRead;
+      job.speed = nextSpeed(job.speed, bytesRead, Date.now() - started);
       emit(job);
     }
-  });
-  stream.on('end', () => { job.done = job.total; finish(job, 'done'); });
-  stream.on('error', err => finish(job, 'error', plainError(err)));
-  stream.on('close', () => { if (job.state === 'cancelled' && active === job) finish(job, 'cancelled'); });
+    finish(job, 'done');
+  } catch (err) { finish(job, 'error', plainError(err)); }
+  finally { await handle?.close(); }
 }
 
 function plainError(err) {
   if (err.code === 'ENOENT') return 'File is no longer in Google Drive';
-  if (err.code === 'ETIMEDOUT' || err.code === 'EIO') return 'Google Drive stopped responding — check the connection and try again';
+  if (err.code === 'ETIMEDOUT' || err.code === 'EIO') return 'Google Drive stopped responding. Check the connection and try again.';
   if (err.code === 'ENOSPC') return 'Not enough disk space';
   return String(err.message || err);
 }
@@ -231,5 +309,5 @@ async function resolveDriveIds(ids) {
 
 function cancelAll() { for (const job of [...queue, active].filter(Boolean)) cancel(job.path); }
 
-module.exports = { isDrivePath, parseFlags, driveState, progressOf, nextSpeed,
+module.exports = { prebuffer, openingRanges, readAhead, plainError, isDrivePath, parseFlags, driveState, progressOf, nextSpeed,
   start, cancel, cancelAll, list, onProgress, SF_DATALESS, resolveDriveIds, parseIds };

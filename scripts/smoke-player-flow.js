@@ -1,4 +1,5 @@
 // Run Kinoir's main process, preload, renderer and player together with a temporary library.
+// It stays off the screen, except with --check-ui, which presses the player's own controls.
 const { app } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -15,6 +16,8 @@ app.setPath('userData', path.join(tmp, 'profile'));
 app.setPath('logs', path.join(tmp, 'logs'));
 process.env.KINOIR_DATA_ROOT = tmp;
 process.env.KINOIR_PORT = '47382';
+const checkUi = process.argv.includes('--check-ui');
+if (!checkUi) require('./hidden')(root);
 
 async function checkFlow() {
   const first = path.join(tmp, 'first.mp4'), second = path.join(tmp, 'second.mp4');
@@ -57,21 +60,21 @@ async function checkFlow() {
   };
   const settings = async (seconds, previous) => {
     await click('#btn-settings');
-    assert.equal(await evaluate("document.querySelector('#f-up-next').value"), String(previous));
-    await evaluate("document.querySelector('#f-up-next').value = " + JSON.stringify(String(seconds)));
-    await evaluate("document.querySelector('#f-reduce-effects').checked = true");
-    await click('#settings-form button[type=submit]');
-    await wait("!document.querySelector('#settings-form')");
+    await click('.settings nav [data-page=playback]');
+    await wait(`document.querySelector('[data-up-next-seconds="${previous}"]')?.getAttribute('aria-pressed') === 'true'`);
+    await click(`[data-up-next-seconds="${seconds}"]`);
+    await click('#btn-back');
   };
   const firstEpisode = '[data-play="projection"][data-e="0"]';
   const loaded = "window.flowEvents.filter(e => e.type === 'loaded').length";
   await click('#welcome-later');
+  await evaluate("import('./js/state.js').then(({ state }) => { state.settings.reduceEffects = true; })");     // no previews of the damaged file
   await settings(0, 8);
   await evaluate("window.flowEvents = []; window.kinoir.onEmbeddedEvent(e => window.flowEvents.push(e)); true");
   await click('[data-open="projection"]');
   gate = Promise.withResolvers();
   await click(firstEpisode);
-  await wait("document.querySelector('[data-player-recovery] h2')?.textContent === 'Still opening the video'", 18000);
+  await wait("document.querySelector('[data-player-recovery] h2')?.textContent === 'Still opening the video'", 27000);
   assert.equal(await evaluate("document.activeElement.dataset.recoveryAction"), 'retry');
   await screenshot('slow-open');
   gate.resolve(); gate = null;
@@ -94,7 +97,7 @@ async function checkFlow() {
   await wait("Boolean(document.querySelector('.hero-detail'))");
   assert.equal(await evaluate("JSON.parse(localStorage.getItem('kinoir:settings')).upNextSeconds"), 5);
   console.log('Player flow passed: slow library lookup, decoder error, Retry, manual and five-second advance, return to episode details.');
-  if (process.argv.includes('--check-ui')) {
+  if (checkUi) {
     const ui = require('./smoke-player-settings').buildWindowHelper(tmp);
     const player = require(path.join(root, 'electron/mpvembed'));
     await click(firstEpisode);
@@ -111,7 +114,7 @@ async function checkFlow() {
     await wait(loaded + ' === 6');
     player.command(['set', 'pause', 'yes']);
     assert.match(player.command(['__info']), /pip=1/);
-    assert.equal(ui.nowPlaying().episode, 'S1 · E2 — Focus');
+    assert.equal(ui.nowPlaying().episode, 'S1 E2 Focus');
     assert.throws(() => ui.mediaCommand('next'), /unavailable/);
     ui.control('Episodes and chapters', ['Previous episode']);
     await wait(loaded + ' === 7');
@@ -119,7 +122,7 @@ async function checkFlow() {
     assert.match(player.command(['__info']), /pip=1/);
     assert.throws(() => ui.control('Episodes and chapters', ['Previous episode']), /disabled/);
     assert.throws(() => ui.control('Episodes and chapters', ['Chapters']), /Missing menu item/);
-    ui.control('Episodes and chapters', ['Season 1', 'S1 · E2 — Focus']);
+    ui.control('Episodes and chapters', ['Season 1', 'S1 E2 Focus']);
     await wait(loaded + ' === 8');
     player.command(['set', 'pause', 'yes']);
     assert.match(player.command(['__info']), /pip=1/);
