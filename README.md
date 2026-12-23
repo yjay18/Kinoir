@@ -284,6 +284,9 @@ npm run build:mpv-embed
 npm start
 ```
 
+Homebrew has a ready-made mpv for Apple silicon Macs with macOS 15 or newer. On other Macs
+you can try `brew install --build-from-source mpv`, or let Kinoir open films in IINA or its own window.
+
 The module loads libmpv from Homebrew or a managed `mpv/current/lib` pack.
 Kinoir’s embedded player uses libmpv and native AppKit controls. Rebuild the
 module after editing the player sources in `native/`. Each target architecture

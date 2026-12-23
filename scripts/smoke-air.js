@@ -12,6 +12,7 @@ const media = require('../electron/media');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kinoir-air-'));
 if (process.platform === 'darwin') app.setActivationPolicy('prohibited');
 app.setPath('userData', path.join(root, 'profile'));
+app.on('quit', () => fs.rmSync(root, { recursive: true, force: true }));
 
 app.whenReady().then(async () => {
   let win, server;
@@ -93,7 +94,6 @@ app.whenReady().then(async () => {
     win?.destroy();
     server?.close();
     media.killAllSessions();
-    fs.rmSync(root, {recursive: true, force: true});
     app.exit(process.exitCode || 0);
   }
 });

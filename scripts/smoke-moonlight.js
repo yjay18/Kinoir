@@ -82,7 +82,7 @@ async function walk() {
   };
   const state = code => run(`import('./js/state.js').then(({ state, store }) => { ${code} })`);
   const page = async name => { await click(`[data-collection="${name}"]`); await wait($('#view') + '.children.length'); };
-  const opened = n => wait(`flowEvents.filter(event => event.type === 'loaded').length === ${n}`);
+  const opened = n => wait(`flowEvents.filter(event => event.type === 'loaded').length >= ${n}`);
 
   win.setContentSize(1430, 880);
   await click('#welcome-later');
@@ -233,13 +233,14 @@ async function walk() {
     phone.destroy();
   }
   const control = action => run(`window.kinoir.screenControl({ action: '${action}' })`);
-  await control('guide');
+  // The film is shorter than its programme, so a channel may be between two of them when the button is pressed. Then press again.
+  const toGuide = async () => { while (!await run(`Boolean(${$('.guide')})`)) { await control('guide'); await delay(100); } };
+  await toGuide();
   await click('[data-start]');
   await opened(2);
   await control('channel-up');
   await opened(3);
-  await control('guide');
-  await wait($('.guide'));
+  await toGuide();
   console.log('PASS changing channels and back to the guide');
 
   if (background) assert.equal(win.isVisible(), false);
