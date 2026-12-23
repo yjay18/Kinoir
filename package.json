@@ -1,6 +1,6 @@
 {
   "name": "kinoir",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Kinoir — a local-first library for your local media and Google Drive links.",
   "private": true,
   "license": "MIT",
@@ -12,7 +12,7 @@
     "test": "node --test test/*.test.js",
     "predist": "./scripts/bundle-model.sh",
     "dist": "electron-builder --mac dir --arm64",
-    "dist:release": "electron-builder --mac dmg zip --arm64 --x64",
+    "dist:release": "./scripts/dist-release.sh",
     "install:ollama-pack": "./scripts/bundle-ollama.sh",
     "install:iina-pack": "./scripts/bundle-iina.sh",
     "build:mpv-embed": "./scripts/build-mpv-embed.sh",
@@ -63,17 +63,14 @@
       "!node_modules/onnxruntime-node/bin/napi-v3/{linux,win32}/**/*"
     ],
     "mac": {
-      "target": [
-        "dmg",
-        "zip"
-      ],
+      "target": "dmg",
       "category": "public.app-category.entertainment",
       "icon": "build/icon.icns",
       "hardenedRuntime": false,
       "extendInfo": {
         "NSMicrophoneUsageDescription": "Kinoir listens only while voice search is on, to turn what you say into a search."
       },
-      "identity": null,
+      "identity": "-",
       "artifactName": "${productName}-${version}-${arch}.${ext}"
     }
   }

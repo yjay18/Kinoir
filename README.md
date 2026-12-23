@@ -425,8 +425,8 @@ npm run test:moonlight # hidden walk through every page, the player, an ad break
 npm run test:air       # hidden phone player, generated 1080p film, seek and quality changes
 npm run test:player-flow # hidden: slow open, damaged file, Try again, manual and timed next episode
 npm run test:player-flow -- --check-ui  # on screen: native episode picker and Now Playing commands in PiP
-npm run dist           # unsigned local arm64 .app directory
-npm run dist:release   # arm64 + x64 DMG/ZIP release artifacts
+npm run dist           # local Apple silicon .app directory
+npm run dist:release   # both disk images, each built from the last commit in a clean copy
 ```
 
 The hidden tests run Kinoir with a temporary library and generated clips, without a
@@ -445,9 +445,9 @@ the test window on the active Space for the compositor checks. To run against a
 local build, set `KINOIR_SMOKE_APP` to its .app path. Set `KINOIR_SMOKE_CAPTURES`
 to a directory to save test-window images.
 
-Release builds automatically use an available Apple signing identity. Public
-distribution still requires the maintainer's Developer ID certificate and Apple
-notarisation credentials; those credentials must never be committed.
+Builds carry an ad hoc signature, so macOS asks before it opens Kinoir for the first
+time. Opening without that step needs the maintainer's Developer ID certificate
+(`build.mac.identity`) and Apple notarisation. Those credentials must never be committed.
 
 The repository intentionally excludes downloaded models, optional application
 packs, generated previews, personal library data, `node_modules`, and `dist`.
