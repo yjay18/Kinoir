@@ -12,6 +12,7 @@ files.forEach((file, i) => file.addEventListener('change', () => steps[i].scroll
 
 /* The player clip runs while it is on screen, unless the visitor paused it or asked for less motion. */
 const clip = document.querySelector('.player video');
+if (matchMedia('(max-width: 47.99rem)').matches) clip.src = 'assets/player-small.mp4'; // Safari skips a <source> whose media asks for a width.
 const clipButton = document.querySelector('.clip-button');
 let wanted = !matchMedia('(prefers-reduced-motion: reduce)').matches;
 let onScreen = false;
