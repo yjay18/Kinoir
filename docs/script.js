@@ -43,6 +43,5 @@ fetch('https://api.github.com/repos/yjay18/Kinoir/releases/latest')
       link.href = file.browser_download_url;
       link.querySelector('small').append(`, ${Math.round(file.size / 1e6)} MB`);
     }
-    if (release.published_at > '2026-12-24') document.querySelector('.older').remove();
   })
   .catch(() => {});

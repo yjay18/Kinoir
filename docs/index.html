@@ -241,7 +241,7 @@
       <div>
         <details id="faq-gatekeeper" open>
           <summary>macOS says Kinoir is “damaged” or “cannot be verified”.</summary>
-          <p>Kinoir is free and has no paid Apple developer certificate, so macOS blocks it the first time. The app is not damaged.</p>
+          <p>Kinoir is not signed with an Apple developer certificate, so macOS blocks it the first time. The app is not damaged.</p>
           <p>Open Kinoir once. Then go to System Settings, choose Privacy &amp; Security, scroll down and press Open Anyway.</p>
           <p>If macOS says the app is damaged, move it to Applications, open Terminal and run this:</p>
           <p class="command"><code>xattr -cr /Applications/Kinoir.app</code> <button type="button" class="copy">Copy</button></p>
@@ -250,7 +250,7 @@
           <summary>What does the built-in player need?</summary>
           <p>Lamp uses mpv, a free video engine that plays MKV and almost everything else. Install it once with <a href="https://brew.sh/">Homebrew</a>:</p>
           <p class="command"><code>brew install mpv</code> <button type="button" class="copy">Copy</button></p>
-          <p>Without mpv, Kinoir opens films in <a href="https://iina.io/">IINA</a> or in its own window.</p>
+          <p>Homebrew has it ready-made for Apple silicon Macs with macOS 15 or newer. On other Macs, or without mpv, Kinoir opens films in <a href="https://iina.io/">IINA</a> or in its own window.</p>
         </details>
         <details>
           <summary>Do I need an AI account?</summary>
@@ -282,7 +282,6 @@
           <a class="go" data-chip="x64" href="https://github.com/yjay18/Kinoir/releases/latest"><i class="disc"></i><span>Intel <small>Older Macs</small></span></a>
         </div>
         <p>Not sure which? Open the Apple menu and choose About This Mac. macOS blocks Kinoir the first time, and <a href="#faq-gatekeeper">this is how to open it</a>.</p>
-        <p class="older">The download is still the version from August 2026. The app on this page comes with the next release. Until then you can <a href="https://github.com/yjay18/Kinoir#run-from-source">run it from the source</a>.</p>
       </div>
     </section>
   </main>
