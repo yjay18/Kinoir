@@ -246,11 +246,11 @@
           <p>If macOS says the app is damaged, move it to Applications, open Terminal and run this:</p>
           <p class="command"><code>xattr -cr /Applications/Kinoir.app</code> <button type="button" class="copy">Copy</button></p>
         </details>
-        <details>
+        <details id="faq-player" open>
           <summary>What does the built-in player need?</summary>
           <p>Lamp uses mpv, a free video engine that plays MKV and almost everything else. Install it once with <a href="https://brew.sh/">Homebrew</a>:</p>
           <p class="command"><code>brew install mpv</code> <button type="button" class="copy">Copy</button></p>
-          <p>Homebrew has it ready-made for Apple silicon Macs with macOS 15 or newer. On other Macs, or without mpv, Kinoir opens films in <a href="https://iina.io/">IINA</a> or in its own window.</p>
+          <p>Homebrew has it ready-made for Apple silicon Macs with macOS 15 or newer. On other Macs, or without mpv, Kinoir opens films in <a href="https://iina.io/">IINA</a> or in its own window, without extras such as ad breaks, Ask the Film and the phone remote.</p>
         </details>
         <details>
           <summary>Do I need an AI account?</summary>
@@ -281,7 +281,7 @@
           <a class="go" data-chip="arm64" href="https://github.com/yjay18/Kinoir/releases/latest"><i class="disc"></i><span>Apple silicon <small>M1 or newer</small></span></a>
           <a class="go" data-chip="x64" href="https://github.com/yjay18/Kinoir/releases/latest"><i class="disc"></i><span>Intel <small>Older Macs</small></span></a>
         </div>
-        <p>Not sure which? Open the Apple menu and choose About This Mac. macOS blocks Kinoir the first time, and <a href="#faq-gatekeeper">this is how to open it</a>.</p>
+        <p>Not sure which? Open the Apple menu and choose About This Mac. macOS blocks Kinoir the first time, and <a href="#faq-gatekeeper">this is how to open it</a>. The built-in player needs <a href="#faq-player">mpv, a free video engine</a>.</p>
       </div>
     </section>
   </main>
